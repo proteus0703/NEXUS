@@ -54,6 +54,7 @@ committed to are not built.
 
 A real provider runs under **Standard Mode**: its own program, with its own tools, as your Windows account. NEXUS records and
 gates the work; it does not confine the program. It is meant for one person, on a computer and with projects they trust.
-There has been no independent security audit, and nothing here is a release.
+There has been no independent security audit. This is an Engineering Preview: the source is available, it is not
+production-ready, and there is no packaged or tagged release.
 
 See [security.md](security.md) for what is and is not enforced.

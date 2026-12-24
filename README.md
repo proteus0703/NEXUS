@@ -5,7 +5,8 @@ through an **Architect**, an **Implementer** and an independent **Reviewer**, ea
 approve the plan, and nothing is accepted until you accept it.
 
 
-> **Version 0.7.0 is an open-source Engineering Preview, not production-ready software, and no release has been made.** A provider's program runs with your own rights,
+> **Version 0.7.0 is an open-source Engineering Preview: its source is available, and it is not production-ready software.**
+> There is no packaged or tagged release. A provider's program runs with your own rights,
 > under your own sign-in to that provider, and NEXUS does not isolate it. Use it only on a computer and with projects you
 > trust, and not for work you cannot afford to lose.
 
