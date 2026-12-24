@@ -1,8 +1,9 @@
 # Release notes
 
-## NEXUS by Proteus v0.7.0 — Open-source Engineering Preview (not yet published)
+## NEXUS by Proteus v0.7.0 — Open-source Engineering Preview
 
-Not production-ready software. No release has been made.
+The source is available as an Engineering Preview. It is not production-ready software, and there is no packaged or tagged
+release.
 
 The owner has checked the desktop icon's launch and stop, the setup wizard with real provider connections, and the dialog
 windows on their own Windows desktop. The browser was Google Chrome 134.0.6998.88 (Official Build), 64-bit, on Windows 11.

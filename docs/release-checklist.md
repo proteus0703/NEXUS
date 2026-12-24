@@ -8,7 +8,7 @@ a history of its own.
 - [x] The licence: Apache License 2.0.
 - [x] The name: **NEXUS by Proteus**. Other projects have similar names; no exclusive right to the name and no trademark
       clearance is claimed. Technical identifiers keep the name `nexus`.
-- [x] Where it is published: GitHub, `proteus0703/NEXUS` (not yet created).
+- [x] Where it is published: GitHub, `proteus0703/NEXUS`.
 - [x] How security problems are reported: GitHub private vulnerability reporting, with no guaranteed response time
       ([SECURITY.md](../SECURITY.md)).
 - [x] The author name and e-mail address shown on public commits: the owner's name and GitHub no-reply address.
@@ -56,10 +56,10 @@ nothing. A finding means no candidate.
 
 ## Publish (only on the owner's explicit instruction)
 
-- [ ] Start a new repository from the candidate folder. Never push the development repository, a branch of it or its `.git`
+- [x] Start a new repository from the candidate folder. Never push the development repository, a branch of it or its `.git`
       folder: its history holds internal records.
-- [ ] Set the public author name and address for that repository before the first commit.
-- [ ] Commit, and compare the committed files with the inventory.
+- [x] Set the public author name and address for that repository before the first commit.
+- [x] Commit, and compare the committed files with the inventory.
 - [ ] Turn on the host's secret scanning if it has one.
 - [ ] Turn on private vulnerability reporting, and see that the **Report a vulnerability** button is there.
 
