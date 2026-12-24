@@ -1,0 +1,34 @@
+# generated / temporary
+var/
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+coverage/
+# databases and scratch
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.bak
+*.log
+*.tmp
+scratch/
+tmp/
+# secrets and local configuration
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+credentials*
+secrets*
+*.local.json
+.claude/
+.vscode/
+.idea/
+
+# a source module whose name the secrets rule above also matches
+!src/auth/credentials.ts

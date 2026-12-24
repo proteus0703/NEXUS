@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555","model":"synthetic-model","tools":["Read","Write","Edit","Glob","Grep"],"mcp_servers":[],"claude_code_version":"0.0.0-synthetic","capabilities":[]}
+{"type":"result","subtype":"error_during_execution","session_id":"11111111-2222-4333-8444-555555555555","is_error":true,"duration_ms":1000,"duration_api_ms":900,"num_turns":0,"stop_reason":null,"total_cost_usd":0.01,"usage":{},"modelUsage":{},"permission_denials":[],"errors":["synthetic failure"]}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Greeting tool (synthetic test application)</title>
+  <link rel="icon" href="data:,">
+  <style>
+    body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 2rem 1rem; }
+    main { max-width: 28rem; margin: 0 auto; }
+    input, button { font: inherit; padding: 0.5rem 0.75rem; }
+    #result[data-state="error"] { color: #a3161c; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Greeting tool</h1>
+    <form id="form">
+      <label for="name">Your name</label>
+      <input id="name" name="name" autocomplete="off">
+      <button id="go" type="submit">Greet</button>
+    </form>
+    <p id="result" role="status"></p>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

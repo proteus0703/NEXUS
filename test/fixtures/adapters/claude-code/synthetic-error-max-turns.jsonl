@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","session_id":"11111111-2222-4333-8444-555555555555","model":"synthetic-model","tools":["Read","Write","Edit","Glob","Grep"],"mcp_servers":[],"claude_code_version":"0.0.0-synthetic","capabilities":[]}
+{"type":"assistant","session_id":"11111111-2222-4333-8444-555555555555","parent_tool_use_id":null,"message":{"id":"msg_1","content":[{"type":"text","text":"Creating the function."},{"type":"tool_use","name":"Write","input":{"file_path":"src/add.ts"}}]}}
+{"type":"user","session_id":"11111111-2222-4333-8444-555555555555","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","content":"ok"}]}}
+{"type":"assistant","session_id":"11111111-2222-4333-8444-555555555555","parent_tool_use_id":null,"message":{"id":"msg_2","content":[{"type":"tool_use","name":"Write","input":{"file_path":"test/add.test.ts"}}]}}
+{"type":"user","session_id":"11111111-2222-4333-8444-555555555555","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","content":"ok"}]}}
+{"type":"result","subtype":"error_max_turns","session_id":"11111111-2222-4333-8444-555555555555","is_error":true,"duration_ms":1000,"duration_api_ms":900,"num_turns":12,"stop_reason":"tool_use","total_cost_usd":0.01,"usage":{},"modelUsage":{},"permission_denials":[],"errors":["Reached maximum number of turns (12)"],"terminal_reason":"max_turns"}

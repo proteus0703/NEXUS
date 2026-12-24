@@ -1,0 +1,32 @@
+{
+  "name": "nexus",
+  "version": "0.7.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Self-hosted engineering workflow: architect, implementer and reviewer roles run through Claude Code, OpenAI Codex or Ollama under one owner's approval. Engineering preview, not production-ready.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.24.0"
+  },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights inherit -- --disable-warning=ExperimentalWarning --import ./testkit/watchdog.ts --test --test-timeout=200000 \"test/**/*.test.ts\"",
+    "test:standard-rights": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard -- --disable-warning=ExperimentalWarning --import ./testkit/watchdog.ts --test --test-timeout=200000 \"test/**/*.test.ts\"",
+    "demo": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard -- --disable-warning=ExperimentalWarning demo/run-demo.ts",
+    "demo:execution": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard -- --disable-warning=ExperimentalWarning --disable-sigusr1 demo/local-execution.ts",
+    "ui": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard --stop-channel -- --disable-warning=ExperimentalWarning src/ui/main.ts",
+    "ui:execution": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard --stop-channel -- --disable-warning=ExperimentalWarning --disable-sigusr1 src/ui/main.ts --execution",
+    "ui:providers": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard --stop-channel -- --disable-warning=ExperimentalWarning --disable-sigusr1 src/ui/main.ts --execution --providers",
+    "demo:provider": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard -- --disable-warning=ExperimentalWarning --disable-sigusr1 demo/provider-e2e.ts",
+    "typecheck": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts -- node_modules/typescript/bin/tsc --noEmit -p tsconfig.json && node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts -- node_modules/typescript/bin/tsc --noEmit -p tsconfig.ui.json",
+    "verify": "npm run typecheck && npm test",
+    "start": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard --stop-channel -- --disable-warning=ExperimentalWarning --disable-sigusr1 src/ui/main.ts --operational --execution --providers",
+    "desktop:install": "node --disable-warning=ExperimentalWarning tools/desktop-install.ts",
+    "desktop:uninstall": "node --disable-warning=ExperimentalWarning tools/desktop-install.ts --remove",
+    "desktop:stop": "node --disable-warning=ExperimentalWarning tools/desktop.ts --stop",
+    "start:providers": "node --disable-warning=ExperimentalWarning --disable-sigusr1 tools/launch.ts --rights standard --stop-channel -- --disable-warning=ExperimentalWarning --disable-sigusr1 src/ui/main.ts --operational --execution --providers"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "6.0.3"
+  }
+}

@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="nexus-ui-token" content="__NEXUS_UI_TOKEN__">
+  <title>NEXUS workspace</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <aside id="sidebar" data-open="open" data-peek="false" aria-label="Projects">
+    <div class="side-head">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 28 28" aria-hidden="true">
+          <path class="mark-link" d="M7 7 L21 21 M7 21 L21 7"></path>
+          <circle class="mark-a" cx="7" cy="7" r="3.6"></circle>
+          <circle class="mark-i" cx="21" cy="7" r="3.6"></circle>
+          <circle class="mark-r" cx="7" cy="21" r="3.6"></circle>
+          <circle class="mark-o" cx="21" cy="21" r="3.6"></circle>
+        </svg>
+        <span>NEXUS</span>
+      </div>
+      <button type="button" id="btn-sidebar" class="icon" aria-expanded="true" aria-controls="sidebar" aria-label="Hide the project list" title="Hide the project list">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3z M8 4v12"></path></svg>
+      </button>
+    </div>
+    <button type="button" id="btn-new-project" class="side-item primary" title="New project"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12 M4 10h12"></path></svg><span>New project</span></button>
+    <input id="project-search" type="text" aria-label="Search projects" placeholder="Search projects" autocomplete="off">
+    <ul id="projects" aria-label="Projects"></ul>
+    <button type="button" id="btn-archived" class="quiet-button" aria-pressed="false">Show archived</button>
+    <nav class="side-nav" aria-label="All projects">
+      <button type="button" id="nav-activity" class="side-item" title="Activity across projects"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 11h3l2-6 4 11 2-5h3"></path></svg><span>Activity</span></button>
+      <button type="button" id="nav-inbox" class="side-item" title="Decisions waiting in all projects"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 11l3-7h8l3 7v5H3z M3 11h4l1 2h4l1-2h4"></path></svg><span>Approvals</span><span class="badge" id="inbox-count" hidden></span></button>
+      <button type="button" id="nav-presets" class="side-item" title="Team presets"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M2 16c0-3 2-5 5-5s5 2 5 5 M14 9a2.4 2.4 0 1 0 0-5 M14 12c2.4 0 4 1.6 4 4"></path></svg><span>Team presets</span></button>
+      <button type="button" id="nav-providers" class="side-item" title="Providers"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3v4 M13 3v4 M5 7h10v3a5 5 0 0 1-10 0z M10 15v3"></path></svg><span>Providers</span></button>
+      <button type="button" id="nav-provider-runs" class="side-item" hidden title="Provider runs: what ran, what it used, what you were asked, and diagnostics"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4l11 6-11 6z M3 4v12"></path></svg><span>Provider runs</span></button>
+      <button type="button" id="nav-limits" class="side-item" title="Limits"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12 M4 14h12 M8 4v4 M12 12v4"></path></svg><span>Limits</span></button>
+      <button type="button" id="nav-settings" class="side-item" title="Settings: time zone, layout and setup guide"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M10 2.5v2.2 M10 15.3v2.2 M2.5 10h2.2 M15.3 10h2.2 M4.7 4.7l1.6 1.6 M13.7 13.7l1.6 1.6 M15.3 4.7l-1.6 1.6 M6.3 13.7l-1.6 1.6"></path></svg><span>Settings</span></button>
+    </nav>
+  </aside>
+
+  <div id="workspace" data-view="workspace">
+  <header id="projectbar">
+    <button type="button" id="btn-nav" class="icon" aria-controls="sidebar" aria-label="Projects and settings" title="Projects and settings"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14 M3 10h14 M3 14h14"></path></svg></button>
+    <h1 id="project-name"></h1>
+    <span id="project-status" class="status-pill" role="status"></span>
+    <button type="button" id="btn-menu-project" class="menu-button" popovertarget="menu-project" title="Actions for this project">Project</button>
+    <div id="menu-project" class="menu" popover role="group" aria-label="This project">
+      <button type="button" id="btn-project-continue" hidden title="Start or continue all the work that is ready in this project">Continue all ready work</button>
+      <button type="button" id="btn-project-pause" hidden title="Pause this project only; other projects keep working">Pause project</button>
+      <button type="button" id="btn-project-halt" class="danger" hidden title="Halt this project only; other projects keep working">Halt project</button>
+      <button type="button" id="btn-project-settings" hidden title="Name, team, limits and archive">Project settings</button>
+      <button type="button" id="btn-project-export" title="Save this project's record and evidence as a .zip file">Export evidence</button>
+    </div>
+    <button type="button" id="btn-project-resume" class="primary" hidden title="Resume this project">Resume project</button>
+    <button type="button" id="btn-project-clear" class="primary" hidden title="Clear this project's halt">Clear project halt</button>
+    <div class="group end" role="group" aria-label="All projects">
+      <span id="mode-badge" class="mode-badge" hidden></span>
+      <button type="button" id="btn-pending" class="attention" hidden></button>
+      <div class="segmented" role="group" aria-label="Interface mode">
+        <button type="button" id="mode-normal" aria-pressed="true" title="Conversations and decisions">Normal</button>
+        <button type="button" id="mode-expert" aria-pressed="false" title="The stored record behind each panel">Expert</button>
+      </div>
+      <button type="button" id="btn-clear-halt" class="primary" hidden title="Clear the halt (synthetic owner)">Clear halt</button>
+      <button type="button" id="btn-halt" class="halt" title="Stop all work in every project (synthetic owner)">Emergency halt all</button>
+    </div>
+  </header>
+
+  <div id="offline" class="banner banner-ask" role="status" hidden>Connection to NEXUS lost. Work on the host continues; this page is reconnecting.</div>
+  <div id="gate-banner" class="banner banner-bad" role="alert" hidden></div>
+  <div id="halt-banner" class="banner banner-halt" role="alert" hidden></div>
+  <div id="prompt-banner" class="banner banner-ask" role="alert" hidden></div>
+
+  <div id="stage">
+  <div id="conversations">
+  <header id="toolbar" aria-label="This assignment">
+    <span id="assignment-picker"></span>
+    <button type="button" id="btn-menu-assignment" class="menu-button" popovertarget="menu-assignment" title="Actions for this assignment">Assignment</button>
+    <div id="menu-assignment" class="menu" popover role="group" aria-label="This assignment">
+      <button type="button" id="btn-new" title="Add another assignment to this project">New assignment</button>
+      <button type="button" id="btn-view-assignment" title="Its title, requirements and revisions">View / edit assignment</button>
+      <button type="button" id="btn-pause" hidden title="Pause this assignment (synthetic owner)">Pause assignment</button>
+    </div>
+    <ol id="relay" aria-label="Who has the work">
+      <li id="relay-architect">Architect</li>
+      <li id="relay-implementer">Implementer</li>
+      <li id="relay-reviewer">Reviewer</li>
+      <li id="relay-owner">You</li>
+    </ol>
+    <span id="activity" role="status"></span>
+    <div class="group end">
+      <button type="button" id="btn-start" class="primary" hidden title="Give the requirements to the architect">Start assignment</button>
+      <button type="button" id="btn-run" class="primary" hidden title="Run the next steps of this assignment">Continue assignment</button>
+      <button type="button" id="btn-recover" class="primary" hidden title="Record the unfinished run as interrupted and ask you what to do">Recover run</button>
+      <button type="button" id="btn-resume" class="primary" hidden title="Resume this assignment (synthetic owner)">Resume assignment</button>
+      <button type="button" id="btn-review" class="attention" hidden title="Show the decision in Engineering Control">Review decision</button>
+      <button type="button" id="btn-first" class="primary" hidden title="Add an assignment to this project">New assignment</button>
+    </div>
+  </header>
+
+  <div id="expert-bar" hidden>
+    <span id="state-chip" class="chip"></span>
+    <span id="stage-strip" class="strip" aria-label="Workflow progress"></span>
+    <button type="button" id="btn-step" disabled>Run one step</button>
+  </div>
+
+  <nav id="tabs" aria-label="Panels">
+    <button type="button" id="tab-architect">Architect<span class="badge" id="unread-architect" hidden></span></button>
+    <button type="button" id="tab-implementer">Implementer<span class="badge" id="unread-implementer" hidden></span></button>
+    <button type="button" id="tab-reviewer">Reviewer<span class="badge" id="unread-reviewer" hidden></span></button>
+    <button type="button" id="tab-control">Control<span class="badge" id="tab-waiting" hidden></span></button>
+  </nav>
+
+  <main id="grid" data-col="50" data-row="50" data-mode="normal" data-max="" data-tab="control">
+    <section id="p-architect" class="panel panel-architect" aria-labelledby="h-architect">
+      <header>
+        <h2 id="h-architect">Architect</h2>
+        <button type="button" class="config" id="config-architect" aria-haspopup="dialog" aria-expanded="false" hidden></button>
+        <span class="status" id="status-architect" role="status"></span>
+        <button type="button" class="icon find" id="find-architect" aria-expanded="false" aria-controls="findbar-architect" aria-label="Search the architect conversation" title="Search this conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12z M13.5 13.5L17 17"></path></svg></button>
+        <button type="button" class="icon export" id="btn-export-architect" popovertarget="menu-export-architect" aria-label="Export the architect conversation" title="Export this conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9 M6.5 8.5L10 12l3.5-3.5 M4 15v2h12v-2"></path></svg></button>
+        <div id="menu-export-architect" class="menu" popover role="group" aria-label="Export the architect conversation">
+          <button type="button" id="export-architect-md">Save as Markdown</button>
+          <button type="button" id="export-architect-txt">Save as plain text</button>
+        </div>
+        <button type="button" class="icon max" id="max-architect" aria-pressed="false" aria-label="Maximize the architect panel" title="Maximize this panel">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path class="grow" d="M4 8V4h4 M12 4h4v4 M16 12v4h-4 M8 16H4v-4"></path><path class="shrink" d="M8 4v4H4 M16 8h-4V4 M12 16v-4h4 M4 12h4v4"></path></svg>
+        </button>
+      </header>
+      <div class="findbar" id="findbar-architect" hidden>
+        <input id="query-architect" type="text" aria-label="Search the architect conversation" placeholder="Search this conversation" autocomplete="off">
+        <span class="count" id="count-architect" role="status"></span>
+        <button type="button" class="icon" id="find-prev-architect" aria-label="Previous match" title="Previous match (Shift+Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12l5-5 5 5"></path></svg></button>
+        <button type="button" class="icon" id="find-next-architect" aria-label="Next match" title="Next match (Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8l5 5 5-5"></path></svg></button>
+        <button type="button" class="icon" id="find-close-architect" aria-label="Clear the search and close it" title="Close (Escape)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10 M15 5L5 15"></path></svg></button>
+      </div>
+      <div class="config-pop" id="pop-architect" role="dialog" aria-label="Architect configuration" hidden><header class="win-header" id="pop-architect-header"><h2>Architect configuration</h2><button type="button" id="pop-architect-max" class="icon win-max-button" aria-label="Maximise" title="Maximise"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="when-restored" d="M4 4h12v12H4z"></path><path class="when-max" d="M4 7h9v9H4z M7 7V4h9v9h-3"></path></svg></button><button type="button" id="pop-architect-close" class="icon" aria-label="Close" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10 M15 5L5 15"></path></svg></button></header><div class="config-body" id="pop-architect-body"></div></div>
+      <div class="bodies">
+        <div class="body normal thread" id="thread-architect"></div>
+        <div class="body expert" id="panel-architect"></div>
+        <button type="button" class="latest" id="latest-architect" hidden>Latest</button>
+      </div>
+      <footer class="composer">
+        <ul class="attached" id="attached-architect" aria-label="Files attached for the architect" hidden></ul>
+        <button type="button" class="icon attach" id="attach-architect" aria-label="Attach files for the architect" title="Attach files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 6.5l-5.6 5.6a1.8 1.8 0 0 0 2.6 2.6l5.7-5.7a3.4 3.4 0 0 0-4.8-4.8l-6 6a5 5 0 0 0 7 7l4.1-4.1"></path></svg></button>
+        <textarea id="note-architect" rows="1" aria-label="Message to the architect" placeholder="Message the architect (not delivered)"></textarea>
+        <button type="button" id="send-architect">Send</button>
+        <input type="file" id="file-architect" multiple hidden>
+        <p class="composer-note" id="composer-note-architect" hidden>Files stay in this browser tab. Delivery to agents is not available.</p>
+      </footer>
+    </section>
+
+    <section id="p-implementer" class="panel panel-implementer" aria-labelledby="h-implementer">
+      <header>
+        <h2 id="h-implementer">Implementer</h2>
+        <button type="button" class="config" id="config-implementer" aria-haspopup="dialog" aria-expanded="false" hidden></button>
+        <span class="status" id="status-implementer" role="status"></span>
+        <button type="button" class="icon find" id="find-implementer" aria-expanded="false" aria-controls="findbar-implementer" aria-label="Search the implementer conversation" title="Search this conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12z M13.5 13.5L17 17"></path></svg></button>
+        <button type="button" class="icon export" id="btn-export-implementer" popovertarget="menu-export-implementer" aria-label="Export the implementer conversation" title="Export this conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9 M6.5 8.5L10 12l3.5-3.5 M4 15v2h12v-2"></path></svg></button>
+        <div id="menu-export-implementer" class="menu" popover role="group" aria-label="Export the implementer conversation">
+          <button type="button" id="export-implementer-md">Save as Markdown</button>
+          <button type="button" id="export-implementer-txt">Save as plain text</button>
+        </div>
+        <button type="button" class="icon max" id="max-implementer" aria-pressed="false" aria-label="Maximize the implementer panel" title="Maximize this panel">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path class="grow" d="M4 8V4h4 M12 4h4v4 M16 12v4h-4 M8 16H4v-4"></path><path class="shrink" d="M8 4v4H4 M16 8h-4V4 M12 16v-4h4 M4 12h4v4"></path></svg>
+        </button>
+      </header>
+      <div class="findbar" id="findbar-implementer" hidden>
+        <input id="query-implementer" type="text" aria-label="Search the implementer conversation" placeholder="Search this conversation" autocomplete="off">
+        <span class="count" id="count-implementer" role="status"></span>
+        <button type="button" class="icon" id="find-prev-implementer" aria-label="Previous match" title="Previous match (Shift+Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12l5-5 5 5"></path></svg></button>
+        <button type="button" class="icon" id="find-next-implementer" aria-label="Next match" title="Next match (Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8l5 5 5-5"></path></svg></button>
+        <button type="button" class="icon" id="find-close-implementer" aria-label="Clear the search and close it" title="Close (Escape)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10 M15 5L5 15"></path></svg></button>
+      </div>
+      <div class="config-pop" id="pop-implementer" role="dialog" aria-label="Implementer configuration" hidden><header class="win-header" id="pop-implementer-header"><h2>Implementer configuration</h2><button type="button" id="pop-implementer-max" class="icon win-max-button" aria-label="Maximise" title="Maximise"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="when-restored" d="M4 4h12v12H4z"></path><path class="when-max" d="M4 7h9v9H4z M7 7V4h9v9h-3"></path></svg></button><button type="button" id="pop-implementer-close" class="icon" aria-label="Close" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10 M15 5L5 15"></path></svg></button></header><div class="config-body" id="pop-implementer-body"></div></div>
+      <div class="bodies">
+        <div class="body normal thread" id="thread-implementer"></div>
+        <div class="body expert" id="panel-implementer"></div>
+        <button type="button" class="latest" id="latest-implementer" hidden>Latest</button>
+      </div>
+      <footer class="composer">
+        <ul class="attached" id="attached-implementer" aria-label="Files attached for the implementer" hidden></ul>
+        <button type="button" class="icon attach" id="attach-implementer" aria-label="Attach files for the implementer" title="Attach files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 6.5l-5.6 5.6a1.8 1.8 0 0 0 2.6 2.6l5.7-5.7a3.4 3.4 0 0 0-4.8-4.8l-6 6a5 5 0 0 0 7 7l4.1-4.1"></path></svg></button>
+        <textarea id="note-implementer" rows="1" aria-label="Message to the implementer" placeholder="Message the implementer (not delivered)"></textarea>
+        <button type="button" id="send-implementer">Send</button>
+        <input type="file" id="file-implementer" multiple hidden>
+        <p class="composer-note" id="composer-note-implementer" hidden>Files stay in this browser tab. Delivery to agents is not available.</p>
+      </footer>
+    </section>
+
+    <section id="p-reviewer" class="panel panel-reviewer" aria-labelledby="h-reviewer">
+      <header>
+        <h2 id="h-reviewer">Reviewer</h2>
+        <button type="button" class="config" id="config-reviewer" aria-haspopup="dialog" aria-expanded="false" hidden></button>
+        <span class="status" id="status-reviewer" role="status"></span>
+        <button type="button" class="icon find" id="find-reviewer" aria-expanded="false" aria-controls="findbar-reviewer" aria-label="Search the reviewer conversation" title="Search this conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12z M13.5 13.5L17 17"></path></svg></button>
+        <button type="button" class="icon export" id="btn-export-reviewer" popovertarget="menu-export-reviewer" aria-label="Export the reviewer conversation" title="Export this conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9 M6.5 8.5L10 12l3.5-3.5 M4 15v2h12v-2"></path></svg></button>
+        <div id="menu-export-reviewer" class="menu" popover role="group" aria-label="Export the reviewer conversation">
+          <button type="button" id="export-reviewer-md">Save as Markdown</button>
+          <button type="button" id="export-reviewer-txt">Save as plain text</button>
+        </div>
+        <button type="button" class="icon max" id="max-reviewer" aria-pressed="false" aria-label="Maximize the reviewer panel" title="Maximize this panel">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path class="grow" d="M4 8V4h4 M12 4h4v4 M16 12v4h-4 M8 16H4v-4"></path><path class="shrink" d="M8 4v4H4 M16 8h-4V4 M12 16v-4h4 M4 12h4v4"></path></svg>
+        </button>
+      </header>
+      <div class="findbar" id="findbar-reviewer" hidden>
+        <input id="query-reviewer" type="text" aria-label="Search the reviewer conversation" placeholder="Search this conversation" autocomplete="off">
+        <span class="count" id="count-reviewer" role="status"></span>
+        <button type="button" class="icon" id="find-prev-reviewer" aria-label="Previous match" title="Previous match (Shift+Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 12l5-5 5 5"></path></svg></button>
+        <button type="button" class="icon" id="find-next-reviewer" aria-label="Next match" title="Next match (Enter)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 8l5 5 5-5"></path></svg></button>
+        <button type="button" class="icon" id="find-close-reviewer" aria-label="Clear the search and close it" title="Close (Escape)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10 M15 5L5 15"></path></svg></button>
+      </div>
+      <div class="config-pop" id="pop-reviewer" role="dialog" aria-label="Reviewer configuration" hidden><header class="win-header" id="pop-reviewer-header"><h2>Reviewer configuration</h2><button type="button" id="pop-reviewer-max" class="icon win-max-button" aria-label="Maximise" title="Maximise"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="when-restored" d="M4 4h12v12H4z"></path><path class="when-max" d="M4 7h9v9H4z M7 7V4h9v9h-3"></path></svg></button><button type="button" id="pop-reviewer-close" class="icon" aria-label="Close" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10 M15 5L5 15"></path></svg></button></header><div class="config-body" id="pop-reviewer-body"></div></div>
+      <div class="bodies">
+        <div class="body normal thread" id="thread-reviewer"></div>
+        <div class="body expert" id="panel-reviewer"></div>
+        <button type="button" class="latest" id="latest-reviewer" hidden>Latest</button>
+      </div>
+      <footer class="composer">
+        <ul class="attached" id="attached-reviewer" aria-label="Files attached for the reviewer" hidden></ul>
+        <button type="button" class="icon attach" id="attach-reviewer" aria-label="Attach files for the reviewer" title="Attach files"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.5 6.5l-5.6 5.6a1.8 1.8 0 0 0 2.6 2.6l5.7-5.7a3.4 3.4 0 0 0-4.8-4.8l-6 6a5 5 0 0 0 7 7l4.1-4.1"></path></svg></button>
+        <textarea id="note-reviewer" rows="1" aria-label="Message to the reviewer" placeholder="Message the reviewer (not delivered)"></textarea>
+        <button type="button" id="send-reviewer">Send</button>
+        <input type="file" id="file-reviewer" multiple hidden>
+        <p class="composer-note" id="composer-note-reviewer" hidden>Files stay in this browser tab. Delivery to agents is not available.</p>
+      </footer>
+    </section>
+
+    <section id="p-control" class="panel panel-control" aria-labelledby="h-control">
+      <header>
+        <h2 id="h-control">Engineering Control</h2>
+        <span class="status" id="status-control" role="status"></span>
+        <button type="button" class="icon max" id="max-control" aria-pressed="false" aria-label="Maximize the Engineering Control panel" title="Maximize this panel">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path class="grow" d="M4 8V4h4 M12 4h4v4 M16 12v4h-4 M8 16H4v-4"></path><path class="shrink" d="M8 4v4H4 M16 8h-4V4 M12 16v-4h4 M4 12h4v4"></path></svg>
+        </button>
+      </header>
+      <div class="bodies">
+        <div class="body normal centre">
+          <div id="decision" aria-live="polite"></div>
+          <div id="centre"></div>
+        </div>
+        <div class="body expert" id="panel-control"></div>
+      </div>
+    </section>
+
+    <div id="split-col" class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize columns" aria-valuemin="25" aria-valuemax="75" tabindex="0" title="Drag to resize the columns. With the keyboard: left and right arrows; Enter for equal halves."></div>
+    <div id="split-row" class="splitter" role="separator" aria-orientation="horizontal" aria-label="Resize rows" aria-valuemin="25" aria-valuemax="75" tabindex="0" title="Drag to resize the rows. With the keyboard: up and down arrows; Enter for equal halves."></div>
+    <div id="split-cross" class="splitter" aria-hidden="true" title="Drag to resize columns and rows together. Double-click for equal panels."></div>
+  </main>
+
+  </div>
+  <section id="activity-view" aria-labelledby="activity-title" hidden>
+    <div class="activity-head">
+      <h2 id="activity-title">Project activity</h2>
+      <button type="button" id="btn-back" title="Return to the conversations as you left them">Back to conversations</button>
+      <div id="activity-summary" role="group" aria-label="Totals"></div>
+      <div class="activity-tools">
+        <input id="activity-search" type="text" aria-label="Search projects and assignments" placeholder="Search projects" autocomplete="off">
+        <span id="activity-status"></span>
+        <span id="activity-sort"></span>
+        <div class="group end" role="group" aria-label="All projects">
+          <button type="button" id="btn-pause-all" title="Pause every project (synthetic owner)">Pause all projects</button>
+          <button type="button" id="btn-resume-all" title="Lift only what Pause all paused; halts and open decisions stay">Resume eligible</button>
+        </div>
+      </div>
+    </div>
+    <div id="activity-rows"></div>
+    <p class="quiet activity-note">Figures come from NEXUS's own record of runs. What a provider reported using is under Provider runs.</p>
+  </section>
+  </div>
+
+  <footer id="foot">
+    <span id="foot-agents"></span>
+    <span>SYNTHETIC OWNER - demonstration only, not authentication</span>
+    <span id="foot-local" hidden>AI reasoning is simulated. File, program and browser actions in this project are real, on this computer.</span>
+  </footer>
+  </div>
+
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <header id="sheet-header" class="win-header">
+      <h2 id="sheet-title"></h2>
+      <button type="button" id="sheet-max" class="icon win-max-button" aria-label="Maximise" title="Maximise"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="when-restored" d="M4 4h12v12H4z"></path><path class="when-max" d="M4 7h9v9H4z M7 7V4h9v9h-3"></path></svg></button>
+      <button type="button" id="sheet-close" class="icon" aria-label="Close" title="Close" autofocus><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10 M15 5L5 15"></path></svg></button>
+    </header>
+    <div id="sheet-body"></div>
+    <div id="sheet-toasts" role="status" aria-live="polite"></div>
+  </dialog>
+  <p id="identity-warning" class="identity-warning" role="alert" hidden></p>
+  <p id="identity-refused" class="identity-warning identity-refused" role="alert" hidden></p>
+  <p id="needkey" class="needkey" role="alert" hidden>This workspace needs its access key. Open the address NEXUS printed in its terminal.</p>
+  <div id="toasts" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

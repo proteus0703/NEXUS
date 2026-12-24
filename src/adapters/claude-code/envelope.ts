@@ -1,0 +1,168 @@
+/**
+ * The CLI envelope: how an agent reports "completed", "blocked" or "failed" through `--json-schema` structured
+ * output. The NEXUS handover documents have no blocked/failed channel (an implementation report has status
+ * "completed" only), so the CLI is asked for a small envelope whose `output` is the unmodified NEXUS document.
+ *
+ *   completed -> { schema, outcome: "completed", output: <NEXUS document> }
+ *   blocked   -> { schema, outcome: "blocked",   reason }
+ *   failed    -> { schema, outcome: "failed",    reason }
+ *
+ * The envelope is an adapter-level detail; the engine never sees it. The document inside is passed on RAW:
+ * this module neither validates nor repairs it - the engine's strict schemas do that.
+ */
+import type { Role } from "../../agents.ts";
+import { DELIVERY_KINDS, DELIVERY_REACH } from "../../documents.ts";
+
+export const ENVELOPE_SCHEMA = "nexus.cli-envelope/1";
+const ENVELOPE_KEYS = ["schema", "outcome", "reason", "output"];
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+export type Interpreted =
+  | { kind: "completed"; output: unknown }
+  | { kind: "blocked"; reason: string }
+  | { kind: "failed"; reason: string }
+  /** Claims to be an envelope but violates it. Hand `raw` to the engine: its strict validation rejects it (and flags approval-like keys). */
+  | { kind: "invalid-envelope"; raw: unknown }
+  /** Not an envelope at all. Hand `raw` to the engine unchanged. */
+  | { kind: "not-envelope"; raw: unknown };
+
+export function interpretStructuredOutput(raw: unknown): Interpreted {
+  if (!isRecord(raw) || raw.schema !== ENVELOPE_SCHEMA) return { kind: "not-envelope", raw };
+  if (Object.keys(raw).some((k) => !ENVELOPE_KEYS.includes(k))) return { kind: "invalid-envelope", raw };
+  const { outcome, reason, output } = raw;
+  if (outcome === "completed") {
+    return output !== undefined && reason === undefined ? { kind: "completed", output } : { kind: "invalid-envelope", raw };
+  }
+  if (outcome === "blocked" || outcome === "failed") {
+    if (typeof reason !== "string" || reason.trim() === "" || reason.length > 500 || output !== undefined) return { kind: "invalid-envelope", raw };
+    return { kind: outcome, reason: reason.trim() };
+  }
+  return { kind: "invalid-envelope", raw };
+}
+
+// ---- JSON Schemas handed to the CLI (a hint to the model; the NEXUS validator remains the authority) ----
+
+type Js = Record<string, unknown>;
+const str = (maxLength = 2000): Js => ({ type: "string", minLength: 1, maxLength });
+const strings = (): Js => ({ type: "array", items: str(300) });
+const obj = (properties: Record<string, Js>, required: string[]): Js => ({ type: "object", properties, required, additionalProperties: false });
+/**
+ * What the model is told of a piece of evidence (Q7, as observed: a model wrote several paths and a remark into one "file" reference). The
+ * engine reads such a reference path by path and refuses it if one is outside the workspace; this asks for the plain form to begin with.
+ */
+export const EVIDENCE_REF_RULE = 'For kind "file": exactly ONE path of a file inside the workspace, relative to its root (for example src/app.js), optionally followed by a line or a range of lines (src/app.js:12 or src/app.js:12-20), and nothing else. One item for each file. What you want to say about a file goes in a separate item of kind "note". For "test", "log" and "note": plain words.';
+const evidence: Js = { type: "array", items: obj({ kind: { enum: ["file", "test", "log", "note"] }, ref: { ...str(500), description: EVIDENCE_REF_RULE } }, ["kind", "ref"]) };
+
+const lines = (minItems = 0): Js => ({ type: "array", minItems, maxItems: 30, items: str(500) });
+const delivery: Js = obj({
+  kind: { enum: [...DELIVERY_KINDS] }, summary: str(1000), reach: { enum: [...DELIVERY_REACH] },
+  entry: { ...str(300), description: "Only an .html file of the workspace that is opened to use the application, relative to its root. Leave it out otherwise." },
+  address: { ...str(200), description: "Only http://127.0.0.1 or http://localhost, where the application answers once the owner has started it. Leave it out otherwise." },
+  prerequisites: lines(), install: lines(), launch: lines(1), use: lines(1), limitations: lines(),
+}, ["kind", "summary", "reach", "prerequisites", "install", "launch", "use", "limitations"]);
+/** The same document with `delivery` among what it must hold. */
+const owing = (doc: Js): Js => ({ ...doc, required: [...(doc.required as string[]), "delivery"] });
+
+const implementationReport: Js = obj({
+  schema: { const: "nexus.implementation-report/1" }, assignmentId: str(96), sessionId: str(96), status: { const: "completed" }, summary: str(),
+  changes: { type: "array", minItems: 1, items: obj({ path: str(300), description: str(500) }, ["path", "description"]) },
+  requirementCoverage: { type: "array", minItems: 1, items: obj({ requirementId: str(96), status: { enum: ["implemented", "partial", "not_implemented"] }, evidence }, ["requirementId", "status", "evidence"]) },
+  findingResponses: { type: "array", items: obj({ findingId: str(96), response: { enum: ["fixed", "disputed"] }, rationale: str(1000) }, ["findingId", "response", "rationale"]) },
+  delivery,
+}, ["schema", "assignmentId", "sessionId", "status", "summary", "changes", "requirementCoverage"]);
+
+/** The report a step is asked for. There is nothing to respond to on an initial implementation, so the field is not offered there (Q8). */
+function reportFor(step: unknown): Js {
+  const all = (implementationReport as { properties: Record<string, Js> }).properties;
+  // A correction of the delivery instructions alone changes no file.
+  if (step === "CORRECTION") return { ...implementationReport, properties: { ...all, changes: { ...all.changes, minItems: 0 } } };
+  if (step !== "IMPLEMENTATION") return implementationReport;
+  const { findingResponses: _corrections, ...properties } = (implementationReport as { properties: Record<string, Js> }).properties;
+  return { ...implementationReport, properties };
+}
+
+const reviewFindings: Js = obj({
+  schema: { const: "nexus.review-findings/1" }, assignmentId: str(96), sessionId: str(96), candidateId: str(96), verdict: { enum: ["pass", "fail"] },
+  findings: { type: "array", items: obj({ id: str(96), severity: { enum: ["blocking", "non_blocking"] }, requirementIds: strings(), description: str(), evidence }, ["id", "severity", "requirementIds", "description", "evidence"]) },
+}, ["schema", "assignmentId", "sessionId", "candidateId", "verdict", "findings"]);
+
+const implementationAssignment: Js = obj({
+  schema: { const: "nexus.implementation-assignment/1" }, assignmentId: str(96), projectId: str(96),
+  requirementsSnapshot: obj({ id: str(96), version: { type: "integer", minimum: 1 }, digest: { type: "string", pattern: "^sha256:[0-9a-f]{64}$" } }, ["id", "version", "digest"]), summary: str(),
+  tasks: { type: "array", minItems: 1, items: obj({ id: str(96), description: str(), requirementIds: strings() }, ["id", "description", "requirementIds"]) },
+  workspace: obj({ root: str(500), allowedPaths: { type: "array", minItems: 1, items: str(300) } }, ["root", "allowedPaths"]),
+}, ["schema", "assignmentId", "projectId", "requirementsSnapshot", "summary", "tasks", "workspace"]);
+
+const verificationResult: Js = obj({
+  schema: { const: "nexus.verification-result/1" }, assignmentId: str(96), sessionId: str(96), candidateId: str(96), overall: { enum: ["pass", "fail"] },
+  results: { type: "array", minItems: 1, items: obj({ requirementId: str(96), result: { enum: ["met", "unmet"] }, evidence }, ["requirementId", "result", "evidence"]) },
+  delivery: obj({ result: { enum: ["met", "unmet"] }, evidence }, ["result", "evidence"]),
+}, ["schema", "assignmentId", "sessionId", "candidateId", "overall", "results"]);
+
+/** The shape of the NEXUS document a step answers with, by the document's name: every role's, the Architect's two included (NEXUS-15). Undefined: no such document. */
+const BY_NAME: Readonly<Record<string, Js>> = {
+  "nexus.implementation-assignment/1": implementationAssignment, "nexus.implementation-report/1": implementationReport,
+  "nexus.review-findings/1": reviewFindings, "nexus.verification-result/1": verificationResult,
+};
+export const documentSchemaNamed = (name: unknown): Js | undefined => (typeof name === "string" && Object.hasOwn(BY_NAME, name) ? BY_NAME[name] : undefined);
+/** A value the provider is not left to type: a single-value enum, which strict structured output enforces. */
+const only = (value: string | number): Js => ({ type: typeof value === "number" ? "integer" : "string", enum: [value] });
+
+/**
+ * The Architect's plan with what NEXUS already knows fixed in it: which document, which project and assignment, and which requirement snapshot (Q8,
+ * as observed: a model retyped the snapshot's digest with one character wrong). Read from the task NEXUS wrote; null when the task does not say all
+ * of it. This constrains what is asked for only: the engine judges what comes back as it always has, and nothing returned is altered.
+ * Kept fit for strict structured output: every object closed with all of its properties required, and no `const`.
+ */
+function boundPlan(task: unknown): Js | null {
+  const t = task as { answer?: unknown; ids?: Record<string, unknown>; input?: { snapshot?: Record<string, unknown> } };
+  const { projectId, assignmentId } = t.ids ?? {};
+  const { id, version, digest } = t.input?.snapshot ?? {};
+  if (t.answer !== "nexus.implementation-assignment/1" || typeof projectId !== "string" || typeof assignmentId !== "string" || typeof id !== "string" || typeof version !== "number" || typeof digest !== "string") return null;
+  const plan = implementationAssignment as { properties: Record<string, Js> };
+  return { ...implementationAssignment, properties: { ...plan.properties, schema: only(t.answer), projectId: only(projectId), assignmentId: only(assignmentId),
+    requirementsSnapshot: obj({ id: only(id), version: only(version), digest: only(digest) }, ["id", "version", "digest"]) } };
+}
+const parsed = (prompt: string): unknown => { try { return JSON.parse(prompt); } catch { return undefined; } };
+
+/** The document a task asks for: the task NEXUS wrote names it in `answer`. A task that names none (a connection check) gets no shape. */
+export function documentSchemaForTask(prompt: string): Js | undefined {
+  const task = parsed(prompt);
+  if (!isRecord(task)) return undefined;
+  const named = documentSchemaNamed(task.answer);
+  const doc = boundPlan(task) ?? (named === implementationReport ? reportFor(task.step) : named);
+  return doc !== undefined && task.deliveryRequired === true && (named === implementationReport || named === verificationResult) ? owing(doc) : doc;
+}
+/**
+ * The schema a provider can be held to by strict structured output, or undefined. Only the bound plan: the other documents have optional fields
+ * (an implementation report's findingResponses), which strict output refuses.
+ */
+export function outputSchemaForTask(prompt: string): Js | undefined {
+  const task = parsed(prompt);
+  return isRecord(task) ? boundPlan(task) ?? undefined : undefined;
+}
+
+/**
+ * A task with the shape of its answer written into it (NEXUS-15C, F7), for a provider that is given no schema by a flag of its own: the same
+ * JSON Schema the engine judges the answer by, so that the model is told the document's structure and not only its name. A task that names no
+ * document is returned as it is.
+ */
+export function taskWithContract(prompt: string): string {
+  const schema = documentSchemaForTask(prompt);
+  if (schema === undefined) return prompt;
+  return `${prompt}\n\nYour final answer is ONE JSON document and nothing else: no words before or after it, no code fence. It must be valid against this JSON Schema, with every required field and no other:\n${JSON.stringify(schema)}`;
+}
+
+/**
+ * The NEXUS document itself, with no envelope, for a Standard Mode run (NEXUS-14 Q4): the native adapter hands the program's structured answer to the
+ * engine as it is, and the engine's strict schemas judge it. Without this the provider is told only the document's name, not its shape.
+ */
+export const documentSchemaFor = (role: Exclude<Role, "architect">): Js => (role === "implementer" ? implementationReport : reviewFindings);
+
+/** The JSON Schema for `--json-schema`: a top-level object (envelope) whose `output` is the role's NEXUS document. */
+export function jsonSchemaFor(role: Exclude<Role, "architect">, step?: string, delivery = false): Js {
+  return obj({
+    schema: { const: ENVELOPE_SCHEMA }, outcome: { enum: ["completed", "blocked", "failed"] }, reason: str(500),
+    output: role !== "implementer" ? reviewFindings : delivery ? owing(reportFor(step)) : reportFor(step),
+  }, ["schema", "outcome"]);
+}
