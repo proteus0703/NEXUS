@@ -15,7 +15,9 @@ those rules. It does not supply the intelligence: that comes from the providers 
 | Reviewer | Read a copy of the workspace, run checks, use the browser |
 | Owner (you) | Approve or reject the plan and the result, pause, halt, resume |
 
-A project's settings can take permissions away from a role. They cannot add any.
+A project's settings can take permissions away from a role. They cannot add any. With a real provider the role works
+through that provider's own program ([Standard Mode](#prototype-not-production)); where you delegate verification, a
+Claude Code Reviewer or Architect also runs the plan's test commands.
 
 ## The path of an assignment
 
@@ -23,7 +25,9 @@ A project's settings can take permissions away from a role. They cannot add any.
 2. The implementer does the work and reports on each requirement.
 3. The reviewer checks it independently and either passes it or returns findings.
 4. Findings go back to the implementer. The number of correction rounds is limited; past the limit NEXUS stops and asks.
-5. The architect assesses the result against the requirements.
+5. The architect assesses the result against the requirements, with the reviewer's findings and NEXUS's own record of the
+   assignment before it. What it finds not met through a fault of the work goes back to the implementer, within the same
+   limit; what it could not check is recorded as unverified and is never passed.
 6. The owner accepts or rejects. Accepting takes two separate steps.
 
 An assignment can also be paused, blocked, failed, interrupted, halted or rejected. Each of those is a recorded state, and
@@ -38,6 +42,10 @@ refused.
 - An emergency halt that stops work in every project and needs no password.
 - A time limit for one step, per project and role, within a longest step the owner sets.
 - A setup wizard on a new installation, and a model and reasoning effort chosen per project and role.
+- For one assignment, the choice to delegate a named part of Claude Code's permission prompts, so that it gets further
+  without you: NEXUS and the Architect decide within what you delegated, and anything more is put to you. It is not
+  containment ([Permissions](user-guide/02-providers.md#permissions)).
+- Verification commands registered in the plan, which the Reviewer and the Architect can run themselves.
 - For accepted work, instructions for starting the application, which the Architect checks against the project
   ([user guide](user-guide/05-delivery.md)).
 - A desktop icon on Windows, and optional remote access over HTTPS ([remote-access.md](remote-access.md)).
@@ -49,8 +57,9 @@ refused.
 ## Prototype, not production
 
 Three providers can be connected: Claude Code, OpenAI Codex and Ollama. Each has been run live by the owner in supervised
-qualifications, not in every role, and only on small projects ([providers.md](providers.md)). The other providers NEXUS was
-committed to are not built.
+qualifications, not in every role, and only on small projects ([providers.md](providers.md)). One supervised live assignment
+with delegated verification has been accepted by the owner, with no correction needed
+([release notes](release-notes.md)). The other providers NEXUS was committed to are not built.
 
 A real provider runs under **Standard Mode**: its own program, with its own tools, as your Windows account. NEXUS records and
 gates the work; it does not confine the program. It is meant for one person, on a computer and with projects they trust.

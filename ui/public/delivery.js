@@ -63,5 +63,5 @@ export function deliveryCard(d, ui) {
       el("ul", { class: "delivery-files" }, ...d.files.map((f) => el("li", null, el("code", { text: f.path }), ` ${f.description}`, f.there ? null : el("span", { class: "tag warn", text: "Not found now" }), f.changedBy ? el("span", { class: "tag warn", text: `Changed later by ${f.changedBy}` }) : null)))),
     details(ui.openDetails, "delivery-verification", `Verification: ${d.verification.filter((v) => v.result === "met").length} of ${d.verification.length} requirements met`,
       el("p", { text: d.review ? `Independent review: ${d.review === "pass" ? "passed" : "failed"}.` : "No review is on record." }),
-      el("ul", null, ...d.verification.map((v) => el("li", null, el("strong", { text: `${v.result === "met" ? "Met" : v.result === "unmet" ? "Not met" : "Not recorded"}: ` }), v.text)))));
+      el("ul", null, ...d.verification.map((v) => el("li", null, el("strong", { text: `${v.result === "met" ? "Met" : v.result === "unmet" ? "Not met" : v.result === "unverified" ? "Could not be checked" : v.result === "unclear" ? "Reported not met, cause not established" : "Not recorded"}: ` }), v.text)))));
 }

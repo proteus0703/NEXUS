@@ -105,7 +105,7 @@ export interface EffortChoiceView {
   wanted: string | null; applied: string | null; awaitingApproval: string | null; rationale: string[];
   via: "simulated" | "program";
   /** What the program reported for the run; null where nothing is known. */
-  usage: { inputTokens: number; outputTokens: number; costUsdEstimate: number | null } | null;
+  usage: { inputTokens: number; outputTokens: number; costUsdEstimate: number | null; cachedInputTokens?: number; cachedPartial?: boolean } | null;
 }
 export interface EffortView {
   settings: { economy: boolean; ceiling: string | null; roleCeilings: Partial<Record<Role, string>>; approvalAbove: string };
@@ -194,7 +194,10 @@ export interface ApprovalView {
 }
 export interface RunView {
   id: string; sessionId: string; role: Role; step: string; attempt: number; cycle: number; config: RunConfigView | null; status: string;
-  turns: number | null; error: string | null; output: unknown; outputClipped: boolean; startedAt: string; endedAt: string | null;
+  turns: number | null; error: string | null; output: unknown; outputClipped: boolean; startedAt: string;
+  /** What a run was asked to decide, or to continue with (NXR-2). */
+  asked?: string[];
+ endedAt: string | null;
 }
 export interface SessionView { id: string; role: Role; agentId: string; adapter: string; status: string; createdAt: string }
 export interface CandidateView {
@@ -203,7 +206,12 @@ export interface CandidateView {
 }
 export interface FindingView { candidateId: string; findingId: string; severity: string; requirementIds: string[]; description: string }
 export interface VerdictView { runId: string; candidateId: string; verdict: string; findingCount: number; at: string }
-export interface VerificationView { runId: string; candidateId: string; overall: string; results: Array<{ requirementId: string; result: string }>; at: string }
+export interface VerificationView {
+  runId: string; candidateId: string; overall: string; results: Array<{ requirementId: string; result: string; evidence: Array<{ kind: string; ref: string }> }>; at: string;
+  delivery: { result: string; evidence: Array<{ kind: string; ref: string }> } | null;
+  /** What the Architect said the owner has to decide; null where nothing. */
+  ownerDecision: string | null;
+}
 export interface TransitionView { seq: number; from: string; to: string; event: string; actor: string; reason: string | null; at: string }
 export interface RequestView {
   id: string; kind: string; requestedDecision: string; status: string; highImpact: boolean; summary: string; createdAt: string; resolvedAt: string | null;
@@ -257,6 +265,18 @@ export interface ControlPanel {
   controls: Controls;
   approval: ApprovalView | null;
   finishedWork: FinishedWorkView[];
+  /** A blocked assessment's findings can be sent to the Implementer (NXR-5). */
+  correctable: boolean;
+  /** Where the Implementer's provider asks for permission: whether the owner is away, and what was refused meanwhile (NXR-1). */
+  unattended?: { on: boolean; refused: number };
+  /** What the owner may delegate, or has, and every permission request with what became of it (NXR-1, NXR-2). */
+  delegation?: {
+    offered: boolean; on: boolean; disclosure: { lines: string[]; digest: string };
+    forms: Array<{ id: string; name: string; granted: boolean; judged: boolean }>; commands: string[];
+    requests: Array<{ at: string; command: string; disposition: string; why: string }>;
+    /** Commands put to the owner that they can allow here; `refused` ones were refused by the Architect. */
+    allowable: Array<{ digest: string; command: string; script: string | null; refused: boolean }>;
+  };
   stops: StopView[];
   delivery: DeliveryView | null;
   snapshot: { id: string; version: number; digest: string; frozenAt: string; requirementCount: number };

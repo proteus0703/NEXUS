@@ -105,3 +105,15 @@ test("a digest the provider returns wrong is passed on as it is", async () => {
   const events = await codexRig(j(said)).run(t.plan);
   assert.deepEqual((events.at(-1) as { output: unknown }).output, said);
 });
+
+test("LQ-1 and LQ-4: the Codex Architect is told how to work in its sandbox on Windows, and asked for the commands that verify the work", { skip: process.platform !== "win32" }, async () => {
+  const t = await tasks();
+  const c = codexRig("{}");
+  await c.run(t.plan);
+  const input = c.seen[0]!.input;
+  assert.match(input, /New-PSDrive -Name NX -PSProvider FileSystem -Root \(\[Environment\]::CurrentDirectory\)/);
+  assert.match(input, /--preserve-symlinks --preserve-symlinks-main/);
+  assert.match(input, /git -c safe\.directory=\*/);
+  assert.match(input, /`verification`/);
+  assert.ok(Object.keys((JSON.parse(c.seen[0]!.answerSchema!) as { properties: Record<string, unknown> }).properties).includes("verification"));
+});

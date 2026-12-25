@@ -20,23 +20,33 @@ flowchart TD
     I --> R[Reviewer checks]
     R -->|blocking finding| C[Implementer corrects] --> R
     R -->|pass| V[Architect verifies requirements<br/>and delivery instructions]
-    V -->|delivery instructions wrong| C
+    V -->|something not met| C
     V --> OA{You: accept the result?}
     OA -->|accept, two steps and password| D[Accepted: Delivery]
     OA -->|reject| X[Rejected]
     OP -->|reject| X
-    V -->|only requirements not met| B[Blocked: your decision]
+    V -->|needs a decision of yours| B[Blocked: your decision]
 ```
 
 After you approve the plan, NEXUS hands the work from one role to the next by itself and stops for you only at a decision.
 
-### When the delivery instructions are wrong
+### When the Architect finds something not met
 
-The Architect's reasons go back to the Implementer, who corrects the instructions; the Reviewer checks the new candidate and
-the Architect verifies it again. This happens by itself: your approved requirements stay as they are, and you are asked only
-to accept the result. A requirement found unmet at the same time is corrected with them. It counts as a correction, against
-the same [limit](06-limits-stopping-recovery.md#when-retries-and-corrections-run-out) as a failed review. The reasons are in
-the Architect's and the Implementer's panels.
+The Architect is given the Reviewer's verdict and findings on the candidate, and how earlier findings were answered, and
+judges for itself: a passed review does not oblige it to pass. Where a requirement is not met, or the delivery instructions
+are wrong, its reasons go to the Implementer, the Reviewer checks the new candidate and the Architect assesses it again.
+This happens by itself: your approved requirements stay as they are. It counts as a correction, against the same
+[limit](06-limits-stopping-recovery.md#when-retries-and-corrections-run-out) as a failed review.
+
+Where correcting is not enough, for example it needs a change of scope, more permission or money, the Architect says so and
+you are asked instead. You can allow a retry, which only repeats the assessment, or **Send these findings to the
+Implementer**. What the Architect cited for each requirement is in its panel and in the exports.
+
+### Permissions during unattended work
+
+If you delegated permissions ([Permissions](02-providers.md#permissions)), a step can sit between the Implementer and the
+Reviewer: the Architect decides what was asked for, and the Implementer continues with what was allowed. At most two such
+decisions are made in one correction cycle; after that you are asked.
 
 ## Approving the plan
 

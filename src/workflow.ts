@@ -4,13 +4,13 @@
  */
 export const STATES = [
   "ASSIGNED", "ARCHITECTURE_ASSESSMENT", "REQUIREMENTS_APPROVAL", "IMPLEMENTATION",
-  "INDEPENDENT_REVIEW", "CORRECTION", "ARCHITECT_ASSESSMENT", "AWAITING_OWNER_APPROVAL",
+  "INDEPENDENT_REVIEW", "CORRECTION", "ARCHITECT_ASSESSMENT", "DELEGATION_DECISION", "AWAITING_OWNER_APPROVAL",
   "ACCEPTED", "PAUSED", "BLOCKED", "FAILED", "INTERRUPTED", "HALTED", "REJECTED",
 ] as const;
 export type State = (typeof STATES)[number];
 
 export const AGENT_STEPS = [
-  "ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "ARCHITECT_ASSESSMENT",
+  "ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "ARCHITECT_ASSESSMENT", "DELEGATION_DECISION",
 ] as const satisfies readonly State[];
 
 const TERMINAL: readonly State[] = ["ACCEPTED", "REJECTED", "FAILED"];
@@ -35,7 +35,18 @@ const TABLE = {
   CORRECTION_LIMIT_REACHED: edges(["INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"], "BLOCKED"),
   /** The Architect found the delivery instructions wrong: a correction like a failed review's, counted against the same limit. */
   DELIVERY_REJECTED: edges(["ARCHITECT_ASSESSMENT"], "CORRECTION"),
+  /** The Architect found requirements unmet: its reasons are corrected like a failed review's, counted against the same limit. */
+  ASSESSMENT_CORRECTION: edges(["ARCHITECT_ASSESSMENT"], "CORRECTION"),
+  /** The owner sends a blocked assessment's findings to the Implementer. */
+  ASSESSMENT_SENT_TO_CORRECTION: edges(["BLOCKED"], "CORRECTION"),
   CORRECTION_COMPLETED: edges(["CORRECTION"], "INDEPENDENT_REVIEW"),
+  /** The Implementer's work is done, and permissions it asked for wait for the Architect (NXR-2). */
+  DECISIONS_REQUESTED: edges(["IMPLEMENTATION", "CORRECTION"], "DELEGATION_DECISION"),
+  /** The Architect allowed some within the delegation: the Implementer continues with them. */
+  DECISIONS_GRANTED: edges(["DELEGATION_DECISION"], "CORRECTION"),
+  DECISIONS_CLOSED: edges(["DELEGATION_DECISION"], "INDEPENDENT_REVIEW"),
+  DECISIONS_ESCALATED: edges(["IMPLEMENTATION", "CORRECTION", "DELEGATION_DECISION"], "BLOCKED"),
+  DECISIONS_OWNER_GRANTED: edges(["BLOCKED"], "CORRECTION"),
   ASSESSMENT_PASSED: edges(["ARCHITECT_ASSESSMENT"], "AWAITING_OWNER_APPROVAL"),
   ASSESSMENT_FAILED: edges(["ARCHITECT_ASSESSMENT"], "BLOCKED"),
   /** The owner changed what is required: a plan there was is void and the Architect plans again. A pause stays, above the Architect's step. */
@@ -70,7 +81,7 @@ export const EVENTS = Object.keys(TABLE) as Event[];
 /** Events that only a human owner may cause. Agents and the engine alone can never produce these. */
 const OWNER_EVENTS: readonly Event[] = [
   "REQUIREMENTS_APPROVED", "OWNER_ACCEPTED", "OWNER_REJECTED", "PAUSE", "RESUME", "HALT", "CLEAR_HALT",
-  "RECOVER_RETRY", "UNBLOCK_RETRY", "EXTEND_CORRECTION_LIMIT", "RECOVERY_ACKNOWLEDGED", "REQUIREMENTS_REVISED",
+  "RECOVER_RETRY", "UNBLOCK_RETRY", "EXTEND_CORRECTION_LIMIT", "RECOVERY_ACKNOWLEDGED", "REQUIREMENTS_REVISED", "ASSESSMENT_SENT_TO_CORRECTION", "DECISIONS_OWNER_GRANTED",
 ];
 export const ownerInitiated = (e: Event): boolean => OWNER_EVENTS.includes(e);
 

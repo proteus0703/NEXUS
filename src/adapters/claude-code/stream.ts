@@ -101,6 +101,11 @@ function parseResult(v: Record<string, unknown>): ParseResult {
     permission_denials: Array.isArray(v.permission_denials) ? v.permission_denials.length : 0,
     errors: (v.errors as string[] | undefined) ?? [],
   };
+  const denied = (Array.isArray(v.permission_denials) ? v.permission_denials as unknown[] : []).flatMap((x) => {
+    const d = x as { tool_name?: unknown; tool_input?: unknown } | null;
+    return typeof d?.tool_name === "string" && typeof d.tool_input === "object" && d.tool_input !== null ? [{ tool: d.tool_name.slice(0, 80), input: d.tool_input as Record<string, unknown> }] : [];
+  });
+  if (denied.length > 0) e.denied = denied.slice(0, 20);
   if (typeof v.result === "string") e.result = v.result;
   if (typeof v.terminal_reason === "string") e.terminal_reason = v.terminal_reason;
   if (typeof v.total_cost_usd === "number") e.total_cost_usd = v.total_cost_usd;

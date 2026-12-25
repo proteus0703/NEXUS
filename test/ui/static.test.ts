@@ -39,7 +39,7 @@ const IMPORTS: Record<string, string[]> = {
   "picker.js": ["dom.js"],
   "providers.js": ["config-editor.js", "dom.js", "picker.js", "workspace.js"],
   // NEXUS-07 wave 2: the stand-in provider screen.
-  "providers-runs.js": ["dom.js", "picker.js"],
+  "providers-runs.js": ["dom.js", "picker.js", "view.js"],
   "search.js": [],
   "session.js": [],
   "channel.js": [],

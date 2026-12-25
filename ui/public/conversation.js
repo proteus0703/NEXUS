@@ -23,7 +23,7 @@ export const ROLE_NAME = { architect: "Architect", implementer: "Implementer", r
 /** @type {Record<string, Role>} */
 const STEP_ROLE = {
   ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer",
-  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer",
+  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect",
 };
 
 /** Order of things that carry the same timestamp. */
@@ -97,9 +97,14 @@ function handover(m, run) {
     const plan = m.panels.architect.instructions;
     return { from: "architect", title: "Approved plan", text: plan ? plan.tasks.map((t) => `- ${t.description}`).join("\n") : "The approved plan." };
   }
+  if (run.step === "DELEGATION_DECISION") {
+    const asked = (run.asked ?? []).map((c) => `- ${c}`).join("\n");
+    return { from: "implementer", title: "Permissions waiting", text: asked || "Permissions wait for a decision." };
+  }
   if (run.step === "CORRECTION") {
+    if (run.asked?.length) return { from: "architect", title: "Please continue", text: run.asked.map((c) => `- ${c}`).join("\n") };
     const review = m.panels.reviewer.runs.filter((r) => r.status === "completed" && r.startedAt <= run.startedAt).at(-1);
-    const rejected = rejectedDelivery(m, run.startedAt);
+    const rejected = rejectedAssessment(m, run.startedAt);
     if (rejected && (!review || rejected.at >= review.startedAt)) return { from: "architect", title: "Please correct", text: rejected.text };
     const blocking = rows(obj(review?.output).findings).filter((f) => f.severity === "blocking");
     return { from: "reviewer", title: "Please correct", text: blocking.length ? findingList(blocking) : "The review did not pass." };
@@ -127,6 +132,10 @@ function reply(run) {
     const parts = [str(o.summary), files && `**Files changed**\n${files}`, answers && `**Findings answered**\n${answers}`].filter(Boolean);
     return parts.length ? parts.join("\n\n") : unreadable;
   }
+  if (run.step === "DELEGATION_DECISION") {
+    const lines = rows(o.decisions).map((d) => `- **${str(d.decision)}**: ${str(d.reason)}`).join("\n");
+    return lines || unreadable;
+  }
   if (run.step === "INDEPENDENT_REVIEW") {
     if (o.verdict !== "pass" && o.verdict !== "fail") return unreadable;
     const findings = rows(o.findings);
@@ -135,24 +144,57 @@ function reply(run) {
     return findings.length ? `${lead}\n\n${findingList(findings)}` : `${lead} No findings.`;
   }
   if (o.overall !== "pass" && o.overall !== "fail") return unreadable;
-  const results = rows(o.results).map((r) => `- ${str(r.requirementId)} ${str(r.result)}`).join("\n");
-  const met = rows(o.results).every((r) => r.result === "met");
+  const results = rows(o.results);
   const delivery = obj(o.delivery);
-  const wrong = delivery.result === "unmet" ? `\n\n**The delivery instructions are not right:** ${reasons(delivery.evidence)}` : "";
-  return `${met ? "**All requirements are met.**" : "**Some requirements are not met.**"}\n\n${results}${wrong}`;
+  const unmet = results.filter((r) => standing(r) === "defect");
+  const unsure = results.filter((r) => standing(r) === "unsure");
+  const open = results.filter((r) => standing(r) === "open");
+  const rest = results.filter((r) => standing(r) !== "defect");
+  const parts = [unmet.length ? "are not met" : "", unsure.length ? "were reported not met, with no established cause" : "", open.length ? "could not be verified" : ""].filter(Boolean);
+  const about = { defect: "are not right", unsure: "were reported not right, with no established cause", open: "could not be verified", met: "" }[standing(delivery)];
+  const heading = parts.length ? `**Some requirements ${parts.join(", and some ")}.**${about ? `\n\n**The delivery instructions ${about}.**` : ""}`
+    : about ? `**All requirements are met, but the delivery instructions ${about}.**` : "**All requirements are met.**";
+  // Everything the Architect cited for each requirement is shown, met or not: the unmet ones first, each by itself.
+  return [
+    heading,
+    ...unmet.map((r) => `**${str(r.requirementId)} is not met.**\n\n${cited(r.evidence)}`),
+    ...rest.map((r) => `**${str(r.requirementId)} ${said(r)}.**\n\n${cited(r.evidence)}`),
+    ...(standing(delivery) === "met" ? [] : [`**The delivery instructions ${said(delivery)}:**\n\n${cited(delivery.evidence)}`]),
+    ...(str(o.ownerDecision) ? [`**For you to decide:** ${str(o.ownerDecision)}`] : []),
+  ].join("\n\n");
 }
 
-/** What the Architect cited, as one line. @param {unknown} evidence */
+/**
+ * Where a result of the Architect's stands. Only an unmet one it classed as the work's own fault is "not met"; one put down to access or
+ * tools was not verified, and one with no cause is neither. Nothing absent (no delivery result) counts against the work.
+ * @param {Record<string, unknown>} r
+ */
+const standing = (r) => (r.result === "unmet" ? (r.cause === "implementation" ? "defect" : r.cause === "operational" ? "open" : "unsure")
+  : r.result === "unverified" ? "open" : "met");
+
+/** @param {Record<string, unknown>} r */
+const said = (r) => ({ defect: r.requirementId === undefined ? "are not right" : "is not met",
+  unsure: r.requirementId === undefined ? "were reported not right, cause not established" : "was reported not met, cause not established",
+  open: `could not be verified${r.cause === "operational" ? ": access or a tool stood in the way" : ""}`,
+  met: str(r.result) })[standing(r)];
+
+/** What the Architect cited, as one line, for the activity list. @param {unknown} evidence */
 const reasons = (evidence) => rows(evidence).map((e) => str(e.ref)).filter(Boolean).join("; ") || "no reason was given";
 
-/** The Architect's latest assessment begun by then, if it rejected the delivery instructions. @param {AssignmentModel} m @param {string} at */
-function rejectedDelivery(m, at) {
+/** What the Architect cited, one to a line. @param {unknown} evidence */
+const cited = (evidence) => rows(evidence).map((e) => `- ${str(e.kind) === "file" ? "File: " : str(e.kind) === "note" ? "" : `${str(e.kind)}: `}${str(e.ref)}`).join("\n") || "- no reason was given";
+
+/** The Architect's latest assessment begun by then, if it did not pass. @param {AssignmentModel} m @param {string} at */
+function rejectedAssessment(m, at) {
   const last = m.panels.architect.runs.filter((r) => r.step === "ARCHITECT_ASSESSMENT" && r.status === "completed" && r.startedAt <= at).at(-1);
   const o = obj(last?.output);
+  if (!last || o.overall !== "fail") return null;
   const delivery = obj(o.delivery);
-  if (!last || delivery.result !== "unmet") return null;
-  const unmet = rows(o.results).filter((r) => r.result === "unmet").map((r) => `- Requirement ${str(r.requirementId)} is not met: ${reasons(r.evidence)}`);
-  return { at: last.startedAt, text: [`- The delivery instructions are not right: ${reasons(delivery.evidence)}`, ...unmet].join("\n") };
+  return { at: last.startedAt, text: [
+    ...(standing(delivery) === "met" ? [] : [`**The delivery instructions ${said(delivery)}:**\n\n${cited(delivery.evidence)}`]),
+    ...rows(o.results).filter((r) => standing(r) !== "met").map((r) => `**Requirement ${str(r.requirementId)} ${said(r)}:**\n\n${cited(r.evidence)}`),
+    ...(str(o.ownerDecision) ? [`**The owner was asked to decide:** ${str(o.ownerDecision)}`] : []),
+  ].join("\n\n") };
 }
 
 /** @type {Record<string, string>} */
@@ -303,7 +345,7 @@ const EVENT_LINE = {
   CORRECTION_COMPLETED: "Implementer submitted a correction.",
   CORRECTION_LIMIT_REACHED: "Correction limit reached.",
   ASSESSMENT_PASSED: "Architect confirmed the requirements are met.",
-  ASSESSMENT_FAILED: "Architect found requirements that are not met.",
+  ASSESSMENT_FAILED: "Architect did not pass the work.",
   DELIVERY_REJECTED: "Architect rejected the delivery instructions.",
   OWNER_ACCEPTED: "You accepted the work. Assignment complete.",
   OWNER_REJECTED: "You rejected the assignment.",
@@ -319,6 +361,13 @@ const EVENT_LINE = {
   RECOVER_RETRY: "You allowed the interrupted step to run again.",
   UNBLOCK_RETRY: "You allowed a retry.",
   EXTEND_CORRECTION_LIMIT: "You allowed one more correction.",
+  ASSESSMENT_CORRECTION: "Architect found requirements not met. Sent back to the Implementer.",
+  DECISIONS_REQUESTED: "Permissions wait for the Architect's decision.",
+  DECISIONS_GRANTED: "Architect allowed what was asked. The Implementer continues.",
+  DECISIONS_CLOSED: "Architect decided. The work goes to review.",
+  DECISIONS_ESCALATED: "A permission needs your decision.",
+  DECISIONS_OWNER_GRANTED: "You allowed the command. The Implementer continues.",
+  ASSESSMENT_SENT_TO_CORRECTION: "You sent the Architect's findings to the Implementer.",
   SUSPENDED_RUN_INTERRUPTED: "A run was interrupted while the work was suspended.",
   RECOVERY_ACKNOWLEDGED: "You acknowledged the interrupted run.",
 };

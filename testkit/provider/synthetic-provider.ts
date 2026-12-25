@@ -164,8 +164,8 @@ async function assess(task: Task): Promise<unknown> {
   return {
     schema: "nexus.verification-result/1", assignmentId: task.ids.assignmentId, sessionId: task.ids.sessionId, candidateId: task.input.candidateId,
     overall: met ? "pass" : "fail",
-    results: task.requirements.map((r) => ({ requirementId: r.id, result: met ? "met" : "unmet", evidence: [{ kind: "file", ref: "src/greet.js" }] })),
-    ...(task.deliveryRequired === true ? { delivery: { result: met ? "met" : "unmet", evidence: [{ kind: "file", ref: "src/greet.js" }] } } : {}),
+    results: task.requirements.map((r) => ({ requirementId: r.id, result: met ? "met" : "unmet", ...(met ? {} : { cause: "implementation" }), evidence: [{ kind: "file", ref: "src/greet.js" }] })),
+    ...(task.deliveryRequired === true ? { delivery: { result: met ? "met" : "unmet", ...(met ? {} : { cause: "implementation" }), evidence: [{ kind: "file", ref: "src/greet.js" }] } } : {}),
   };
 }
 

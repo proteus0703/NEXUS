@@ -97,16 +97,17 @@ export async function* claudeEvents(lines: AsyncIterable<string>, o: ClaudeStrea
       }
     } else if (event.type === "result") {
       if (!initialised) { yield invalid("a result arrived before the init event"); return; }
-      // The program's own figures; the cost is its client-side estimate. Cached input counts as input.
+      // The program's own figures; the cost is its client-side estimate. Cached input counts as input, and how much of it was cached is kept beside it.
       if (isRecord(value.usage)) {
         const used = value.usage;
         const n = (v: unknown): number => (typeof v === "number" ? v : 0);
         yield {
           type: "usage", inputTokens: n(used.input_tokens) + n(used.cache_creation_input_tokens) + n(used.cache_read_input_tokens),
           outputTokens: n(used.output_tokens), costUsdEstimate: typeof value.total_cost_usd === "number" ? value.total_cost_usd : null,
+          ...(typeof used.cache_read_input_tokens === "number" ? { cachedInputTokens: used.cache_read_input_tokens } : {}),
         };
       }
-      if (event.subtype === "success" && !event.is_error) yield { type: "completed", output: event.structured_output ?? event.result, turns: event.num_turns };
+      if (event.subtype === "success" && !event.is_error) yield { type: "completed", output: event.structured_output ?? event.result, turns: event.num_turns, ...(event.denied ? { denied: event.denied } : {}) };
       else {
         const blocked = event.terminal_reason === "blocking_limit" || event.subtype === "error_max_structured_output_retries";
         yield { type: "failed", blocked, reason: `${event.subtype}: ${(event.errors[0] ?? event.result ?? "no detail").slice(0, 200)}` };

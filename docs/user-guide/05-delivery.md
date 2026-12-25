@@ -25,7 +25,7 @@ delivered**.
 - **It runs none of them.** Install and start commands are text for you to read and run yourself. Read them first: a model
   wrote them.
 - The Implementer writes them, and the Architect must find them right before the result reaches you. If not, they are
-  [corrected](04-workflow.md#when-the-delivery-instructions-are-wrong) first.
+  [corrected](04-workflow.md#when-the-architect-finds-something-not-met) first.
 - A link is offered only for an address on the computer itself. Another kind of address is shown as not usable, with no link.
 - **This computer only** and **not reachable from other devices** are said where they apply. NEXUS opens nothing to the
   network for you. A link is shown only for an address on the computer itself.

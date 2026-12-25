@@ -2,6 +2,7 @@
  * The human-readable report: one HTML file, no scripts, no external references, every value escaped. It is rendered from
  * the same, already redacted, model that evidence.json holds.
  */
+import { UNTIL_REVOKED } from "../capabilities/connection.ts";
 import type { PackageModel } from "./package.ts";
 import { hasUnresolved, liveState } from "../runner/names.ts";
 import type { Steps } from "./steps.ts";
@@ -27,10 +28,13 @@ const list = (items: string[], empty = "None recorded."): string =>
 const refs = (e: Array<{ kind: string; ref: string }>): string => e.map((x) => `${x.kind}: ${x.ref}`).join("\n");
 
 function clock(timeZone: string | null): (at: string | null) => string {
-  if (timeZone === null) return (at) => at ?? "not recorded";
+  if (timeZone === null) return (at) => (at === UNTIL_REVOKED ? "until taken back" : at ?? "not recorded");
   const format = new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23", timeZoneName: "short" });
   return (at) => {
     if (at === null) return "not recorded";
+    // A consent or approval with no end is not a time.
+    if (at === UNTIL_REVOKED) return "until taken back";
+    if (Number.isNaN(Date.parse(at))) return at;
     const p = Object.fromEntries(format.formatToParts(new Date(at)).map((x) => [x.type, x.value]));
     return `${at}\n(${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${p.timeZoneName} ${timeZone})`;
   };
@@ -99,9 +103,14 @@ export function* renderReport(model: PackageModel, pictures: ReadonlyMap<string,
     out.push(table(["Cycle", "From", "To", "Status", "Application files", "Responses", "By"], a.corrections.map((c) => [c.cycle, c.fromCandidate, c.resultingCandidate ?? "none", c.status, c.resultingCandidate === null ? "-" : c.instructionsOnly ? "No application files changed (delivery instructions only)" : "changed", c.responses.map((r) => `${r.findingId} ${r.response}: ${r.rationale}`).join("\n"), sim(c.simulated)])));
 
     h3("Architect assessment");
-    out.push(table(["At", "Candidate", "Overall", "Results and evidence", "Delivery instructions", "Rejection reasons", "By"], a.assessments.map((x) => [t(x.at), x.candidateId, x.overall,
+    out.push(table(["At", "Candidate", "Overall", "Results and evidence", "Delivery instructions", "Rejection reasons", "For the owner to decide", "By"], a.assessments.map((x) => [t(x.at), x.candidateId, x.overall,
       x.results.map((r) => `${r.requirementId}: ${r.result}\n${refs(r.evidence)}`).join("\n"),
-      x.delivery ? `${x.delivery.result}\n${refs(x.delivery.evidence)}` : "not judged", x.delivery?.rejectionReasons.join("\n") || "-", sim(x.simulated)])));
+      x.delivery ? `${x.delivery.result}\n${refs(x.delivery.evidence)}` : "not judged", x.delivery?.rejectionReasons.join("\n") || "-", x.ownerDecision ?? "-", sim(x.simulated)])));
+
+    if (a.permissions.length > 0) {
+      h3("Permission requests");
+      out.push(table(["At", "Run", "Command (redacted)", "What became of it", "Why"], a.permissions.map((r) => [t(r.at), r.runId, r.command, r.disposition, r.why])));
+    }
 
     h3("Approvals and decisions");
     out.push(table(["Asked", "Decision asked for", "Summary", "Status", "Resolved", "Candidate fingerprint"], a.approvals.map((r) => [t(r.createdAt), `${r.requestedDecision}${r.highImpact ? " (high impact)" : ""}`, r.summary, r.status, t(r.resolvedAt), r.candidateDigest ?? "-"])));
@@ -167,12 +176,12 @@ export function* renderReport(model: PackageModel, pictures: ReadonlyMap<string,
     h3("Decisions and refusals about connections");
     out.push(table(["At", "Connection", "Action", "Outcome", "Refusal"], provided.connections.flatMap((c) => c.decisions.map((d) => [t(d.at), c.id, d.action, d.outcome, d.code]))));
     h3("Runs");
-    out.push(table(["Run", "Assignment", "Role", "Step", "Connection", "Status", "Code", "Reason", "Tokens in / out", "Started", "Ended"], provided.runs.map((r) => [r.runId, r.assignmentId, r.role, r.step, r.connectionId, r.status, r.code, r.reason, r.usage?.reports ? `${r.usage.inputTokens} / ${r.usage.outputTokens}` : "not reported", t(r.startedAt), t(r.endedAt)])));
+    out.push(table(["Run", "Assignment", "Role", "Step", "Connection", "Status", "Code", "Reason", "Tokens in / out", "Started", "Ended"], provided.runs.map((r) => [r.runId, r.assignmentId, r.role, r.step, r.connectionId, r.status, r.code, r.reason, r.usage?.reports ? `${r.usage.inputTokens}${r.usage.cachedInputTokens === undefined ? "" : ` (${r.usage.cachedPartial ? "at least " : ""}${r.usage.cachedInputTokens} from cache)`} / ${r.usage.outputTokens}` : "not reported", t(r.startedAt), t(r.endedAt)])));
     h3("Tool requests");
     out.push(table(["At", "Run", "Tool", "Subject", "Outcome", "Refusal"], provided.runs.flatMap((r) => r.calls.map((c) => [t(c.at), c.runId, c.tool, c.subject, c.outcome, c.code]))));
     h3("Tool server tokens");
     out.push(table(["At", "Run", "Event", "Reason"], provided.runs.flatMap((r) => r.tokenEvents.map((e) => [t(e.at), r.runId, e.type, e.reason]))));
-    p(`Totals: ${provided.usage.runs} run(s), ${provided.usage.inputTokens} input and ${provided.usage.outputTokens} output tokens ${state === "none" ? "as the stand-in reports them" : unclassed ? "as they are on record, over every run: a real provider's are what its program reported, the stand-in's are made up, and for a run that is not classified which of the two they are cannot be told" : "as the stand-in reports them"}.${provided.usage.unreported ? ` Runs that reported no usage, and are not in these figures: ${provided.usage.unreported}.` : ""}`);
+    p(`Totals: ${provided.usage.runs} run(s), ${provided.usage.inputTokens} input and ${provided.usage.outputTokens} output tokens ${state === "none" ? "as the stand-in reports them" : unclassed ? "as they are on record, over every run: a real provider's are what its program reported, the stand-in's are made up, and for a run that is not classified which of the two they are cannot be told" : "as the stand-in reports them"}.${provided.usage.unreported ? ` Runs that reported no usage, and are not in these figures: ${provided.usage.unreported}.` : ""} Input includes what a model read again from its cache; a token count is not a charge.`);
   }
 
   h2("Security events");

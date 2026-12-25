@@ -146,6 +146,7 @@ export async function createDemoEnv(opts: { dir?: string; fresh?: boolean; delay
   const providers = opts.providers && execution ? new ProviderService({ db, dir, execution, authenticator: auth, ...(opts.standInProviders === true ? { standInProviders: true } : {}) }) : undefined;
   const routed = execution ? execution.route(registered) : registered;
   const engine: Engine = new Engine({ db, hooks: providerHooks(db, runHooks(db), providers, execution), authenticator: auth, agents: providers ? providers.route(routed) : routed });
+  if (providers) engine.delegationContext = (projectId) => providers.delegationContext(projectId);
   const scheduler = new Scheduler(engine);
   const env: DemoEnv = {
     engine, scheduler, db, dbPath,

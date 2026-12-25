@@ -91,18 +91,28 @@ const implementationAssignment: Js = obj({
   requirementsSnapshot: obj({ id: str(96), version: { type: "integer", minimum: 1 }, digest: { type: "string", pattern: "^sha256:[0-9a-f]{64}$" } }, ["id", "version", "digest"]), summary: str(),
   tasks: { type: "array", minItems: 1, items: obj({ id: str(96), description: str(), requirementIds: strings() }, ["id", "description", "requirementIds"]) },
   workspace: obj({ root: str(500), allowedPaths: { type: "array", minItems: 1, items: str(300) } }, ["root", "allowedPaths"]),
+  capabilities: { type: "array", description: "Shell commands the Implementer is likely to need beyond running the tests, each one plain command such as npm run build or node scripts/check.mjs. Empty if none.", items: obj({ command: str(500), why: str(300) }, ["command", "why"]) },
+  verification: { type: "array", description: "Every command that verifies the work, as it is to be run from the project folder: node --test <file>, npm test or npm run <script>. Empty if none.", maxItems: 10, items: obj({ command: str(500), why: str(300) }, ["command", "why"]) },
 }, ["schema", "assignmentId", "projectId", "requirementsSnapshot", "summary", "tasks", "workspace"]);
 
+const cause: Js = { enum: ["implementation", "operational", "unclear"], description: "Give it with every unmet result. implementation: the work itself is wrong and changing it would put it right. operational: access, a tool, a permission or the environment stood in the way. unclear: you cannot tell which." };
 const verificationResult: Js = obj({
   schema: { const: "nexus.verification-result/1" }, assignmentId: str(96), sessionId: str(96), candidateId: str(96), overall: { enum: ["pass", "fail"] },
-  results: { type: "array", minItems: 1, items: obj({ requirementId: str(96), result: { enum: ["met", "unmet"] }, evidence }, ["requirementId", "result", "evidence"]) },
-  delivery: obj({ result: { enum: ["met", "unmet"] }, evidence }, ["result", "evidence"]),
+  results: { type: "array", minItems: 1, items: obj({ requirementId: str(96), result: { enum: ["met", "unmet", "unverified"] }, cause, evidence }, ["requirementId", "result", "evidence"]) },
+  delivery: obj({ result: { enum: ["met", "unmet", "unverified"] }, cause, evidence }, ["result", "evidence"]),
+  accessProblem: { ...str(), description: "What kept you from reading or running something. Not a defect of the work and not an owner decision. Leave it out otherwise." },
+  ownerDecision: { ...str(), description: "Only when correcting the work is not enough and the owner has to decide. Leave it out otherwise." },
 }, ["schema", "assignmentId", "sessionId", "candidateId", "overall", "results"]);
+
+const decisionResult: Js = obj({
+  schema: { const: "nexus.decision-result/1" }, assignmentId: str(96), sessionId: str(96), candidateId: str(96),
+  decisions: { type: "array", minItems: 1, items: obj({ requestId: str(96), decision: { enum: ["allow", "refuse", "escalate"] }, reason: str(500), instruction: { ...str(500), description: "With refuse: how the Implementer is to go on within what was delegated. Leave it out otherwise." } }, ["requestId", "decision", "reason"]) },
+}, ["schema", "assignmentId", "sessionId", "candidateId", "decisions"]);
 
 /** The shape of the NEXUS document a step answers with, by the document's name: every role's, the Architect's two included (NEXUS-15). Undefined: no such document. */
 const BY_NAME: Readonly<Record<string, Js>> = {
   "nexus.implementation-assignment/1": implementationAssignment, "nexus.implementation-report/1": implementationReport,
-  "nexus.review-findings/1": reviewFindings, "nexus.verification-result/1": verificationResult,
+  "nexus.review-findings/1": reviewFindings, "nexus.verification-result/1": verificationResult, "nexus.decision-result/1": decisionResult,
 };
 export const documentSchemaNamed = (name: unknown): Js | undefined => (typeof name === "string" && Object.hasOwn(BY_NAME, name) ? BY_NAME[name] : undefined);
 /** A value the provider is not left to type: a single-value enum, which strict structured output enforces. */
@@ -120,7 +130,7 @@ function boundPlan(task: unknown): Js | null {
   const { id, version, digest } = t.input?.snapshot ?? {};
   if (t.answer !== "nexus.implementation-assignment/1" || typeof projectId !== "string" || typeof assignmentId !== "string" || typeof id !== "string" || typeof version !== "number" || typeof digest !== "string") return null;
   const plan = implementationAssignment as { properties: Record<string, Js> };
-  return { ...implementationAssignment, properties: { ...plan.properties, schema: only(t.answer), projectId: only(projectId), assignmentId: only(assignmentId),
+  return { ...implementationAssignment, required: [...(implementationAssignment.required as string[]), "capabilities", "verification"], properties: { ...plan.properties, schema: only(t.answer), projectId: only(projectId), assignmentId: only(assignmentId),
     requirementsSnapshot: obj({ id: only(id), version: only(version), digest: only(digest) }, ["id", "version", "digest"]) } };
 }
 const parsed = (prompt: string): unknown => { try { return JSON.parse(prompt); } catch { return undefined; } };

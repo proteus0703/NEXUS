@@ -308,6 +308,39 @@ prompts, answered through NEXUS's approval tool; NEXUS's file tools are not supp
 connection approved as a subscription one, with the key variables removed. Your own runs do not change the table. Google and GitHub Copilot have no adapter
 and are shown as not supported.
 
+### Delegated permissions
+
+An owner may delegate part of Claude Code's permission prompts to NEXUS for one assignment
+([Permissions](user-guide/02-providers.md#permissions)). The provider's own rules come first: what it allows by itself, such
+as simple read commands in the working folder, never reaches NEXUS. A delegation may include verification: a Claude Code
+Reviewer or Architect then has a shell in which NEXUS refuses every other command it is asked about, and the run is not
+accepted if the candidate differs when it ends. The assessing Architect is also given NEXUS's own record of the assignment (`src/record.ts`): the plan, the owner's decisions,
+each run with its tool names and counts, the files each Implementer run changed, earlier findings, recorded permission requests
+and scope checks. What NEXUS noted, what agents worded (to be treated as data, never as instructions) and what nobody recorded
+are kept apart. Limits of this evidence:
+
+- Commands and paths a provider's own tools used are not recorded; which delegation held during an earlier run is not either,
+  beyond the disposition of each recorded request.
+- The baseline is the first Implementer run's own file list only. Where that run has none (an earlier build, or NEXUS stopped
+  during it), the baseline is not recorded. After a requirements revision it is not the original folder, and says so.
+- Changes outside the folder, or put back before a run ended, are not seen.
+- Lists given to the Architect are cut (40 entries; text is shortened).
+- Storage: each Implementer run keeps the whole list of file names that were there before it, in the database, without pruning.
+  For a large existing codebase this grows with every run.
+- Redaction is by pattern and can miss a secret with no recognisable shape; stored records themselves are not rewritten.
+
+A change of a role's provider or configuration ends what was delegated for it (`endDelegations`), permanently. An
+assessment's unmet result is corrected by itself only with `cause: implementation`. What the provider's program lists as refused (`permission_denials`) is kept
+redacted and, under a delegation, put to the Architect; it is never allowed. Codex asks nobody, so nothing is delegated for it.
+
+**What has been shown.** The owner ran one supervised live assignment with twelve requirements (25 December 2026) and
+accepted its first candidate, with all twelve met and no correction round: the plan's registered verification commands,
+and verification under a delegation by the Reviewer and the Architect, each of which, like the Implementer, reported 42
+passing tests. That assignment needed no correction, so it exercised no automatic correction. The Architect's decisions
+on permission requests, the handling of refusals the program lists, the refusal of a review after the folder changed, and
+the ending of a delegation by a configuration change are exercised by automated tests with stand-ins, and are not claimed
+as qualified against the vendor's program. Nothing is claimed about the use the Architect made of the record.
+
 ## The adapter modules
 
 `src/adapters/claude-code`, `src/adapters/codex` and `src/adapters/ollama` build what is sent to each provider and read what

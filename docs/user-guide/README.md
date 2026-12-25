@@ -45,6 +45,11 @@ costs.
   It did not go straight through. Three steps were first refused: Codex's plan (a wrong requirements digest), the
   implementation (a defect of NEXUS) and the first final verification (Codex used a tool nobody had approved). Each was
   corrected. Details in [providers.md](../providers.md#q8-one-assignment-three-providers).
+- **One assignment with delegated verification** (accepted by the owner on 25 December 2026): twelve requirements, all
+  met by the first candidate, with no correction round. The Implementer, the Reviewer and the Architect each reported 42
+  passing tests, and the Reviewer and the Architect ran the plan's verification commands themselves, under a
+  [delegation](02-providers.md#permissions). It needed no correction, so it shows nothing about automatic correction, and
+  the Architect's decisions on permission requests are not claimed as shown live.
 - **The Delivery section and its instructions** are new and have been exercised with stand-ins only. No live model has yet
   written delivery instructions, and **Open application** and **Open project folder** have not been tried on a real desktop.
 - **Not run live**: Codex as Implementer or Reviewer, and Ollama as Architect or Implementer. Read

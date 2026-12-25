@@ -24,17 +24,19 @@ export const STEP_UP_ACTIONS = Object.freeze({
   "evidence.export": "Export an evidence package",
   "workspace.resolve": "Keep a mixed workspace on a branch",
   "cost.reconcile": "Record what an unreported cost was",
+  "delegation.grant": "Let agents run commands while you are away",
 } as const);
 
 export type StepUpAction = keyof typeof STEP_UP_ACTIONS;
 
 /**
- * The actions that still take the password each time (NEXUS-15, owner decision 5): those that cannot be taken back. Accepting a candidate and
+ * The actions that still take the password each time (NEXUS-15, owner decision 5): those that cannot be taken back, and giving agents authority
+ * that is used while nobody watches (delegation.ts). Accepting a candidate and
  * rejecting an assignment are final; an export leaves NEXUS; a credential that is deleted is gone; a recorded cost stays recorded. Every other
  * action above is an ordinary one: the owner who signed in with the password in this session is not asked for it again, and the action is
  * audited as before. A session ends by itself when it is idle or old (auth/service.ts), and then the sign-in asks for the password.
  */
-export const ALWAYS_CONFIRMED: readonly StepUpAction[] = ["approval.confirm", "assignment.reject", "evidence.export", "credential.change", "cost.reconcile"];
+export const ALWAYS_CONFIRMED: readonly StepUpAction[] = ["approval.confirm", "assignment.reject", "evidence.export", "credential.change", "cost.reconcile", "delegation.grant"];
 export const needsPasswordEachTime = (action: StepUpAction): boolean => ALWAYS_CONFIRMED.includes(action);
 export interface StepUpNeed { action: StepUpAction; target: string | null }
 
@@ -106,6 +108,8 @@ export function stepUpFor(route: string, body: Readonly<Record<string, unknown>>
     if (body.verdict === "reject") return { action: "assignment.reject", target: named(body.requestId) };
     return body.verdict === "approve" && body.requestedDecision === "extend_correction_limit" ? { action: "correction.extend", target: named(body.requestId) } : null;
   }
+  // Delegated permissions: giving them, and allowing what was left to the owner, ask. Taking them back never does.
+  if (route === "assignment-allow-escalated" || (route === "assignment-delegate" && body.on !== false)) return { action: "delegation.grant", target: named(body.assignmentId) };
   if (!Object.hasOwn(BY_ROUTE, route)) return null;
   const [action, field] = BY_ROUTE[route]!;
   let value = field === null ? null : body[field];

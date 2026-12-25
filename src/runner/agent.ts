@@ -7,12 +7,13 @@ import { randomUUID } from "node:crypto";
 import type { BlueprintDocs } from "./blueprint.ts";
 import { resolve } from "node:path";
 import type { AgentAdapter, AgentRequest, AgentResponse } from "../agents.ts";
-import { configurationDigest, nativeAsks, type Connection } from "../capabilities/connection.ts";
+import { configurationDigest, nativeAsks, nativeRulesFor, type Connection } from "../capabilities/connection.ts";
 import { PROMPT_TOOL } from "./prompts.ts";
 import { NexusError } from "../errors.ts";
 import type { ExecutionHost } from "../execution/host.ts";
 import type { ExecutionSession, Owner, Role } from "../execution/types.ts";
 import { superviseRun, type RunCode } from "../providers/supervise.ts";
+import type { FileChanges } from "../record.ts";
 import { redact } from "../redact.ts";
 import { isWithinAllowed } from "../registry.ts";
 import { abandon, memoryChanges, unsettled, watchChanges, type ChangeStore } from "./changes.ts";
@@ -47,6 +48,10 @@ export interface ProviderAgentOptions {
   /** Which running NEXUS this is, as kept with those changes; without it, this process. */
   running?: string;
   /** The digest of the workspace as another agent's Implementer run left it, if it was noted when that run ended. */
+  /** Whether this run may run the delegated verification commands, each put to NEXUS. */
+  verifies?(owner: Owner, connection: Connection): boolean;
+  /** What the provider's own program says it refused the Implementer. */
+  noteDenied?(owner: Owner, connection: Connection, denied: Array<{ tool: string; input: Record<string, unknown> }>): void;
   leftBy?(runId: string): string | null;
   /** Whether the engine closed this run as blocked, so that its question is on record. Without it, every one is taken to be. */
   recorded?(runId: string): boolean;
@@ -57,6 +62,12 @@ export interface ProviderAgentOptions {
   blueprint?(projectId: string): BlueprintDocs | null;
   /** Keeps every file a run asked the owner about, where the owner can read them all. */
   noteUnsettled?(runId: string, files: string[]): void;
+  /** What the project folder held before an Implementer's run, and what differs after it. */
+  noteFiles?(runId: string, files: FileChanges): void;
+  /** Whether the owner left the assignment unattended, so that the provider is told nobody will answer. */
+  unattended?(projectId: string, assignmentId: string): boolean;
+  /** What the owner delegated to the assignment under this configuration, so that the provider is told of it. */
+  delegated?(projectId: string, assignmentId: string, configuration: string): { commands: readonly string[]; forms: readonly string[] } | undefined;
 }
 
 const TIMEOUT_MS = 10 * 60_000;
@@ -175,17 +186,24 @@ export function providerAgent(o: ProviderAgentOptions): AgentAdapter {
         }
       }
       const folder = o.host.workspaceOf(req.projectId);
+      /** What a review or assessment judges, as NEXUS saw it left: it has to be that afterwards too. */
+      let judged: string | null = null;
+      let seenBefore: ReadonlyMap<string, string> | null = null;
       if (folder === null || !sameFolder(folder, req.context.workspaceRoot)) return stop("WORKSPACE", "the execution workspace is not the project's workspace");
       session = await o.host.openSession(owner, { signal });
       // A review or assessment is of exactly what the implementer left, as NEXUS saw it: not as anyone reports it.
-      if (req.step === "INDEPENDENT_REVIEW" || req.step === "ARCHITECT_ASSESSMENT") {
+      if (req.step === "INDEPENDENT_REVIEW" || req.step === "ARCHITECT_ASSESSMENT" || req.step === "DELEGATION_DECISION") {
         // The candidate's own run: a provider's is in the provider record, another agent's was noted when it ended.
         const made = req.context.candidateRunId;
         const expected = made === undefined ? o.store.candidateDigest(req.projectId, req.assignmentId) : o.store.run(made)?.workspaceDigest ?? o.leftBy?.(made) ?? null;
         if (expected === null) return stop("CANDIDATE_UNKNOWN", "NEXUS did not see the workspace as the candidate's run left it, so it cannot tell whether this is still the candidate");
         if (expected !== await session.digestAsync()) return stop("CANDIDATE_CHANGED", "the workspace has changed since the implementer's run ended", "PROVIDER_CANDIDATE_CHANGED");
+        judged = expected;
+        // Only to name what differs afterwards: the digest is what decides.
+        seenBefore = await o.host.workspaceFiles(req.projectId).catch(() => null);
       }
       let settle: ReturnType<typeof watchChanges> | null = null;
+      let held: ReadonlyMap<string, string> | null = null;
       const key = `${req.projectId}/${req.assignmentId}`;
       if (writes) {
         const before = await o.host.workspaceFiles(req.projectId);
@@ -198,13 +216,16 @@ export function providerAgent(o: ProviderAgentOptions): AgentAdapter {
           const why = `NEXUS did not get to read what an earlier run did. Files outside the plan's paths differ from before that run, and whose change that is cannot be told. Put them back, or retry to keep them as they are (all ${unread.length} are listed under this run in Provider runs): ${named}`;
           return stop("UNSETTLED_CHANGES", why.slice(0, 450));
         }
+        held = before;
         settle = watchChanges(changes, key, before, approved, running);
       }
       const limit = context.timeLimitMs ?? o.timeoutFor?.(connection) ?? o.timeoutMs ?? TIMEOUT_MS;
       const adapter = o.adapter(owner, (event) => o.store.noteToken(req.runId, event), connection, limit);
       if (adapter.reportsCost === false && ceiling !== undefined) return stop("BUDGET_EXCEEDED", "this provider program cannot report what it costs, so a cost limit cannot be held for it");
       const facts = admission === undefined ? o.connections.facts(connection) : { ...o.connections.facts(connection), liveAdmission: true };
-      const prompt = providerTask(req, connection.execution === "native", blueprint);
+      const rules = nativeAsks(connection) ? { approved: nativeRulesFor(connection.nativeTools ?? [], req.role), unattended: o.unattended?.(req.projectId, req.assignmentId) === true, delegated: req.role === "implementer" ? o.delegated?.(req.projectId, req.assignmentId, configurationDigest(connection)) : undefined } : null;
+      const verifies = o.verifies?.(owner, connection) === true;
+      const prompt = providerTask(req, connection.execution === "native", blueprint, rules);
       const effort = o.effort?.(req.runId);
       // No permitted setting: the program is not started, since it would then choose one of its own.
       if (effort && effort.refused !== null) {
@@ -214,7 +235,8 @@ export function providerAgent(o: ProviderAgentOptions): AgentAdapter {
       tried = true;
       const report = await superviseRun({
         runId: req.runId, adapter, connection, facts, session, prompt, timeoutMs: limit, signal,
-        ...(nativeAsks(connection) ? { promptTool: PROMPT_TOOL } : {}),
+        ...(nativeAsks(connection) || verifies ? { promptTool: PROMPT_TOOL } : {}),
+        ...(verifies ? { also: ["Bash"], plannedPermissionMode: "default" } : {}),
         ...(admission === undefined ? {} : { admission }),
         ...(effort === undefined ? {} : { effort: effort.applied }),
         ...(ceiling === undefined ? {} : { maxCostUsd: ceiling }),
@@ -226,7 +248,7 @@ export function providerAgent(o: ProviderAgentOptions): AgentAdapter {
           if (entry.seq > 0 && entry.code === "TOOL_NOT_ALLOWED") violation("PROVIDER_TOOL_NOT_ALLOWED", `the provider asked for ${entry.tool}, which this run does not offer`);
         },
         onUsage: (usage) => o.store.noteUsage(req.runId, usage),
-        onStarted: (started) => o.connections.observed?.(connection, started),
+        onStarted: (started) => { if (!verifies) o.connections.observed?.(connection, started); },
         // Told at once: NEXUS may stop before the run has ended.
         onAnswer: (turns) => tell(() => context.record?.spent(turns)),
         onStop: (code, why) => { if (VIOLATIONS.includes(code)) violation(`PROVIDER_${code}`, why); },
@@ -249,6 +271,21 @@ export function providerAgent(o: ProviderAgentOptions): AgentAdapter {
       const code = takenBack ? "APPROVAL_REVOKED" : report.code;
       const reason = takenBack ? "the owner took back the approval while the run was in flight" : report.reason;
       let workspaceDigest = done && !writes ? await session.digestAsync() : undefined;
+      if (done && judged !== null) {
+        // The project folder itself is read again, after the program has ended: what the session holds is as it was opened.
+        await session.close();
+        workspaceDigest = await o.host.workspaceDigest(req.projectId).catch(() => "unreadable");
+        if (workspaceDigest !== judged) {
+          const now = seenBefore === null ? null : await o.host.workspaceFiles(req.projectId).catch(() => null);
+          const names = now === null ? [] : [...new Set([...seenBefore!.keys(), ...now.keys()])].filter((f) => seenBefore!.get(f) !== now.get(f)).map((f) => redact(f));
+          const what = names.length > 0 ? names.slice(0, 5).join(", ") : "a folder, or something that cannot be listed";
+          const why = `the project folder was changed during this run, so nothing of it is accepted. Differs: ${what}. NEXUS removes nothing: put the folder back as the Implementer left it (a test run may have left files), then retry; it is done again`;
+          violation("PROVIDER_CANDIDATE_CHANGED", why);
+          end({ status: "blocked", code: "CANDIDATE_CHANGED", reason: why, turns: report.turns, usage });
+          return { ...blocked(`CANDIDATE_CHANGED: ${why}`, undefined, report.turns), ...seen };
+        }
+      }
+      if (done && writes && report.denied) tell(() => o.noteDenied?.(owner, connection, report.denied!));
       if (settle) {
         // Nothing of the run can write any more before the workspace is read.
         try {
@@ -260,6 +297,12 @@ export function providerAgent(o: ProviderAgentOptions): AgentAdapter {
             throw e;
           });
           const changed = settle(after);
+          if (held !== null) {
+            const was = held, names = (list: string[]): string[] => list.sort().map((f) => redact(f));
+            tell(() => o.noteFiles?.(req.runId, { before: names([...was.keys()]),
+              added: names([...after.keys()].filter((f) => !was.has(f))), removed: names([...was.keys()].filter((f) => !after.has(f))),
+              changed: names([...after.keys()].filter((f) => was.has(f) && was.get(f) !== after.get(f))) }));
+          }
           if (changed.length) seen.changed = changed;
           if (done) workspaceDigest = await o.host.workspaceDigest(req.projectId);
         }

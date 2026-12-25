@@ -106,3 +106,14 @@ test("NEXUS-15: within a signed-in session an ordinary action asks for no passwo
   s.signOut();
   assert.equal((await s.post("clear-halt", {})).status, 401, "without a session nothing is allowed");
 });
+
+test("B-3: delegating and allowing escalated commands ask for the password; taking a delegation back does not", async () => {
+  const s = await start();
+  await s.register();
+  for (const [route, body] of [["assignment-delegate", { projectId: "P", assignmentId: "A-1", on: true }], ["assignment-allow-escalated", { projectId: "P", assignmentId: "A-1", commands: [] }]] as const) {
+    const refused = await s.post(route, body);
+    assert.deepEqual([refused.status, refused.body.error?.code, refused.body.error?.action], [403, "STEP_UP_REQUIRED", "delegation.grant"], route);
+  }
+  const revoke = await s.post("assignment-delegate", { projectId: "P", assignmentId: "A-1", on: false });
+  assert.notEqual(revoke.body.error?.code, "STEP_UP_REQUIRED");
+});

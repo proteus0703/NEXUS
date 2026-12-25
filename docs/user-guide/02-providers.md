@@ -92,7 +92,75 @@ A role configured from its panel gets the rights that suit it:
 
 - **Architect and Reviewer** read and search the project and change nothing.
 - **Implementer** may also change files and run the tests. A Claude Code builder asks you, in NEXUS, before anything its
-  rules do not already allow; you have 45 seconds, and no answer is a refusal.
+  rules do not already allow; you have 45 seconds, and no answer is a refusal. To leave an assignment unattended, choose
+  **Do not ask me; refuse instead** in Engineering Control: anything not approved beforehand is then refused at once, and
+  you are not asked. Nothing more is allowed than before, so work that needs something else is reported as not done.
+  **Ask me again** undoes it.
+- **When the Architect cannot check something** (a file cannot be read, a test cannot be run), it records that as
+  *unverified* with the reason, not as a fault of the work, and nothing unverified passes. No correction cycle is used, and
+  the attempt is not counted: put the access right and run the assessment again, within the assignment's limits on runs,
+  usage and time. The Architect says why each unmet result is unmet: only a fault of the work is corrected by itself. One
+  it puts down to access or tools, cannot tell, or does not classify, stops the assignment without using a cycle. There is no way
+  to accept work with something unverified.
+- **Delegated permissions** let an unattended assignment get further. After the plan, Engineering Control shows the
+  commands the Architect listed in it, with what each script runs, and the kinds of work you may also delegate. Delegating,
+  and allowing a command later, take your password. Taking it back does not.
+
+  | Kind of work | Who decides each request |
+  |---|---|
+  | Reading and searching the project folder: the Read, Grep and Glob tools, and `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, also piped | NEXUS |
+  | `git status`, `diff`, `log`, `show`, `ls-files` | NEXUS |
+  | `npm run` of a script in `package.json` | The Architect, between runs |
+  | `node` on a file in the plan's paths | The Architect, between runs |
+  | Verification: the Reviewer and the Architect run the plan's test commands | NEXUS |
+
+  Once you delegate:
+  - A listed command, and reading you delegated, run without asking. No model is called for them.
+  - A script or node command of a kind you ticked waits. When the run ends the Architect decides, NEXUS checks each
+    decision against what you delegate at that moment, and the Implementer continues with what was allowed. That is one more
+    Architect run and one more Implementer run, and they count against your limits.
+  - A refused command goes to the Architect between runs, who may tell the Implementer how to go on within what you
+    delegated. The instruction allows nothing: each step is checked like any other. At most two such decisions are made per
+    correction cycle.
+  - What needs more than you delegated is refused while you are away and then put to you. Tick what to allow, or approve the
+    retry to go on without it. What you go on without is refused from then on, until you delegate again.
+  - It ends when you take it back, stop or pause work, or change the plan, requirements, provider or project folder.
+
+  **Verification.** The plan lists up to ten commands that verify the work (`node --test <file>`, `npm test`, `npm run
+  <script>`). Verification is offered where one of them could run and the Reviewer or the Architect is a Claude Code
+  connection; ticked, that role is started with a shell, and NEXUS allows the listed commands and refuses every other one it
+  is asked about. Claude Code also runs its own read-only commands, and whatever your Claude Code settings allow, without
+  asking NEXUS. The commands run as your account, in no sandbox, and running tests runs the code the Implementer wrote.
+  Codex in these roles runs commands in its own read-only sandbox, ticked or not. A change to the
+  Reviewer's or the Architect's provider or its settings ends it for good, and a change to the Implementer's ends the whole
+  delegation: setting things back revives nothing, you delegate again.
+
+  **A review or assessment is of the folder as the Implementer left it.** Where the files differ when it ends, nothing of it
+  is accepted, the files that differ are named, and it is done again when you retry. NEXUS removes nothing: a test run that
+  leaves coverage or cache files in the project folder has to be cleaned up by you. A change put back before the run ends,
+  or a change outside the folder, is not seen.
+
+  **What the provider's own program refuses** (its deny rules and built-in checks) stays refused. Claude Code lists such
+  refusals when a run ends; under a delegation the Architect is asked once how the work goes on without the command, within
+  the same limit of two decisions per cycle. Codex lists none, so its refusals appear only in the report.
+
+  Writing files is not delegated: the connection's own Edit and Write tools do that. `grep -r` is not allowed (the Grep tool
+  searches), and a command that would wait for input or names a Windows device is refused.
+
+  **Secrets.** A file that commonly holds them (`.env`, key files, `.git`) is refused when asked for by name. That is all:
+  a search over a folder, `git show`, an allowed script and the connection's own Read tool can still read it.
+
+  **Git.** git can start programs, so NEXUS allows it only where the project folder is itself a plain repository (not a
+  folder inside one, with no submodules or repository inside it), its own settings are all ones NEXUS knows to be inert, no
+  attributes file names a filter or driver, and your user git settings name no program NEXUS knows of. Git's system-wide
+  settings are not read, and not every way git may start a program can be foreseen. Otherwise git is put to you.
+
+  **It is not containment.** An allowed script or file runs as your Windows account and can do anything that account can,
+  and the Implementer can write or change the files it then runs. In runs that start after you delegate, NEXUS has Claude
+  Code start every command in the project folder and reads paths from there. It delegates nothing where a user, project or
+  managed Claude Code settings file sets otherwise; policies in the Windows registry are not read, and the folder itself is
+  not observed. Every request, and what became of it, is listed under **Permission requests**. What NEXUS recognises as
+  secret in it is hidden; it does not recognise every secret.
 - **Codex asks nobody**: NEXUS starts it with its approval policy set to "never". What holds it is Codex's own sandbox,
   which NEXUS selects and does not test. **Codex can read your whole disk**: its read-only sandbox stops writing, not
   reading. See [what is and is not known about it](../providers.md#what-is-known-about-codexs-sandbox).

@@ -57,11 +57,17 @@ export class SimulatedArchitect extends SimulatedAgent {
         overall: verdict,
         results: req.input.requirements.map((q, i) => ({
           requirementId: q.id, result: verdict === "fail" && i === 0 ? "unmet" as const : "met" as const,
+          ...(verdict === "fail" && i === 0 ? { cause: "implementation" as const } : {}),
           evidence: [{ kind: "note" as const, ref: `simulated-verification:${q.id}` }],
         })),
         ...(req.context.delivery ? { delivery: { result: "met" as const, evidence: [{ kind: "note" as const, ref: "simulated-verification:delivery" }] } } : {}),
       };
       return { status: "completed", turns: 1, output: result };
+    }
+    // The stand-in allows nothing by itself.
+    if (req.step === "DELEGATION_DECISION") {
+      return { status: "completed", turns: 1, output: { schema: "nexus.decision-result/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId: req.input.candidateId,
+        decisions: req.input.requests.map((r) => ({ requestId: r.id, decision: "refuse", reason: "simulated decision" })) } };
     }
     return this.unsupported(req);
   }

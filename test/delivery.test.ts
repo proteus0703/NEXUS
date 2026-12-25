@@ -97,8 +97,8 @@ function rejecting(times: number, unmetRequirement = false) {
   let n = 0;
   return { override: (q: AgentRequest) => (q.step === "ARCHITECT_ASSESSMENT" && n++ < times ? altered(real, q, (d) => {
     d.overall = "fail";
-    d.delivery = { result: "unmet", evidence: [{ kind: "note", ref: WRONG }] };
-    if (unmetRequirement) Object.assign((d.results as Array<Record<string, unknown>>)[0]!, { result: "unmet", evidence: [{ kind: "note", ref: "the name is not trimmed" }] });
+    d.delivery = { result: "unmet", cause: "implementation", evidence: [{ kind: "note", ref: WRONG }] };
+    if (unmetRequirement) Object.assign((d.results as Array<Record<string, unknown>>)[0]!, { result: "unmet", cause: "implementation", evidence: [{ kind: "note", ref: "the name is not trimmed" }] });
   }) : undefined) };
 }
 type Given = { blockingFindings: Array<{ id: string; description: string }> };

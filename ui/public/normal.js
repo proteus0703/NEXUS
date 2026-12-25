@@ -13,7 +13,7 @@ import { clock, details, digest, el, empty, markdownNodes, marked, notices, stam
 /** @typedef {import("../../src/ui/model.js").Overview} Overview */
 /** @typedef {import("./conversation.js").Item} Item */
 /** @typedef {import("./conversation.js").Status} Status */
-/** @typedef {{ openDetails: Set<string>, exclusive: boolean, decide: (action: "approve" | "reject" | "confirm") => void, finished?: (action: "take" | "run-again", runId: string) => void, open: (projectId: string, assignmentId: string) => void, resolve?: (open: "role" | "consent" | "connection" | "project" | "limits", role: "architect" | "implementer" | "reviewer") => void, local?: boolean, live?: boolean, operational?: boolean, onHost?: boolean, openDelivery?: (what: "folder" | "application") => void }} Ui */
+/** @typedef {{ openDetails: Set<string>, exclusive: boolean, decide: (action: "approve" | "reject" | "confirm") => void, finished?: (action: "take" | "run-again", runId: string) => void, unattended?: (on: boolean) => void, correct?: () => void, delegate?: (on: boolean, classes: string[], disclosure: string) => void, allowEscalated?: (commands: string[]) => void, open: (projectId: string, assignmentId: string) => void, resolve?: (open: "role" | "consent" | "connection" | "project" | "limits", role: "architect" | "implementer" | "reviewer") => void, local?: boolean, live?: boolean, operational?: boolean, onHost?: boolean, openDelivery?: (what: "folder" | "application") => void }} Ui */
 /**
  * How a conversation is being read: what is searched for, which long messages are open, and what its buttons do.
  * @typedef {{ query: string, expanded: Set<string>, toggle: (key: string) => void, copy: (text: string, what: string) => void, review: () => void }} ThreadView
@@ -88,6 +88,9 @@ export function controlData(m, overview) {
     approval: c.approval,
     controls: c.controls,
     finishedWork: c.finishedWork,
+    correctable: c.correctable,
+    unattended: c.unattended,
+    delegation: c.delegation,
     stops: c.stops,
     approving: {
       requirements: m.panels.architect.requirements.requirements,
@@ -126,6 +129,65 @@ function subject(d) {
   return el("div", { class: "subject-list" }, el("p", { text: a?.summary ?? "" }));
 }
 
+/** Whether the provider's permission requests are put to the owner (NXR-1). @param {{ on: boolean, refused: number }} u @param {ControlData} d @param {Ui} ui */
+function unattendedNodes(u, d, ui) {
+  return el("div", { class: "actions" },
+    el("p", { class: "note-line", text: u.on
+      ? "Unattended: you are not asked. What the Implementer's connection did not approve beforehand is refused at once."
+      : "The Implementer's provider asks you about anything its connection did not approve beforehand, and waits for your answer." }),
+    u.refused ? el("p", { class: "note-line", text: `${u.refused} request(s) refused while unattended.` }) : null,
+    el("button", { type: "button", class: "quiet-button", disabled: !d.gate.ok || ui.exclusive, onclick: () => ui.unattended?.(!u.on), text: u.on ? "Ask me again" : "Do not ask me; refuse instead" }));
+}
+
+const DISPOSITION = { ALLOWED: "Allowed", REFUSED: "Refused", WAITING: "Waits for the Architect", ARCHITECT_ALLOWED: "Allowed by the Architect", ARCHITECT_REFUSED: "Refused by the Architect", ESCALATED: "Needs you" };
+/** The forms ticked but not yet delegated, kept across redraws, by assignment. @type {Map<string, Set<string>>} */
+const ticked = new Map();
+
+/** What the owner unticked or ticked of the commands now put to them, kept across redraws, by question. @type {Map<string, Map<string, boolean>>} */
+const picks = new Map();
+/** The commands put to the owner, each to be picked. What the Architect refused is not picked beforehand. @param {NonNullable<ControlData["delegation"]>["allowable"]} list @param {string} key @param {boolean} off @param {Ui} ui */
+function allowNodes(list, key, off, ui) {
+  const picked = picks.get(key) ?? new Map(list.map((c) => [c.digest, !c.refused]));
+  picks.set(key, picked);
+  const rows = list.map((c) => {
+    const box = el("input", { type: "checkbox" });
+    /** @type {HTMLInputElement} */ (box).checked = picked.get(c.digest) === true;
+    /** @type {HTMLInputElement} */ (box).disabled = off;
+    box.addEventListener("change", () => picked.set(c.digest, /** @type {HTMLInputElement} */ (box).checked));
+    return el("label", null, box, ` ${c.command}${c.script === null ? "" : ` (runs: ${c.script})`}${c.refused ? " - the Architect refused this" : ""}`);
+  });
+  return el("div", null, el("p", { class: "note-line", text: "Needs your permission:" }), ...rows,
+    el("div", { class: "actions" }, el("button", { type: "button", class: "primary", disabled: off, onclick: () => ui.allowEscalated?.(list.map((c) => c.digest).filter((d) => picked.get(d))), text: "Allow the ticked commands and continue" })));
+}
+
+/** What is delegated, or may be, and every request with what became of it (NXR-1). @param {NonNullable<ControlData["delegation"]>} g @param {ControlData} d @param {Ui} ui */
+export function delegationNodes(g, d, ui) {
+  const key = `${d.assignment.projectId}/${d.assignment.id}`;
+  const chosen = ticked.get(key) ?? new Set();
+  ticked.set(key, chosen);
+  const off = !d.gate.ok || ui.exclusive;
+  const commands = g.commands.length ? el("ul", null, ...g.commands.map((c) => el("li", { text: c }))) : el("p", { class: "note-line", text: "The plan lists no commands." });
+  const forms = g.forms.map((f) => {
+    const box = el("input", { type: "checkbox" });
+    /** @type {HTMLInputElement} */ (box).checked = g.on ? f.granted : chosen.has(f.id);
+    /** @type {HTMLInputElement} */ (box).disabled = g.on || off;
+    box.addEventListener("change", () => { if (/** @type {HTMLInputElement} */ (box).checked) chosen.add(f.id); else chosen.delete(f.id); });
+    return el("label", null, box, f.judged ? ` The Architect may allow ${f.name}` : ` NEXUS may allow ${f.name}`);
+  });
+  const offer = g.offered ? [
+    ...g.disclosure.lines.map((line) => el("p", { class: "note-line", text: line })),
+    el("p", { class: "note-line", text: "Commands listed in the plan:" }), commands, ...forms,
+    el("div", { class: "actions" }, el("button", { type: "button", class: "quiet-button", disabled: off,
+      onclick: () => ui.delegate?.(!g.on, g.on ? [] : [...chosen], g.disclosure.digest), text: g.on ? "Take the delegation back" : "Delegate this for this assignment" })),
+  ] : [];
+  const asked = g.requests.map((r) => el("li", { text: `${r.command}: ${DISPOSITION[/** @type {keyof typeof DISPOSITION} */ (r.disposition)] ?? r.disposition}${r.why ? ` (${r.why})` : ""}` }));
+  return el("div", null,
+    el("p", { class: "note-line", text: g.on ? "Delegated: NEXUS answers permission requests within what you delegated." : "Nothing is delegated." }),
+    g.allowable.length ? allowNodes(g.allowable, `${key}/${g.allowable.map((c) => c.digest).join()}`, off, ui) : null,
+    offer.length ? details(ui.openDetails, `delegation-${key}`, "Delegated permissions", ...offer) : null,
+    asked.length ? details(ui.openDetails, `requests-${key}`, `Permission requests (${g.requests.length})`, el("ul", null, ...asked)) : null);
+}
+
 /** The status line and, when one is waiting, the decision. Kept outside the scrolling area. @param {ControlData} d @param {Ui} ui @returns {Node[]} */
 function decisionNodes(d, ui) {
   const h = d.headline;
@@ -138,6 +200,12 @@ function decisionNodes(d, ui) {
     const label = { role: `Open ${ROLE_NAME[fix.role]} settings`, consent: `Give consent for the ${ROLE_NAME[fix.role]}`, connection: "Open Providers", project: "Open project settings", limits: "Open Limits" }[open];
     why.unshift(el("div", { class: "actions" }, el("button", { type: "button", class: "primary", text: label, onclick: () => ui.resolve?.(open, fix.role) })));
   }
+  if (d.correctable) {
+    why.push(el("div", { class: "actions" }, el("button", { type: "button", class: "primary", disabled: !d.gate.ok || ui.exclusive, onclick: () => ui.correct?.(), text: "Send these findings to the Implementer" })),
+      el("p", { class: "note-line", text: "The Implementer corrects them, then they are reviewed and assessed again. It uses one correction cycle. Retry, by contrast, only repeats the assessment." }));
+  }
+  if (d.unattended) why.push(unattendedNodes(d.unattended, d, ui));
+  if (d.delegation) why.push(delegationNodes(d.delegation, d, ui));
   if (!a) return [status, ...why, ...d.controls.notes.map((n) => el("p", { class: "note-line", text: n }))];
   const actions = approvalActions(a, d.controls).map((x) => el("button", {
     type: "button", class: x.danger ? "danger" : "primary", disabled: !x.enabled || !d.gate.ok || ui.exclusive,

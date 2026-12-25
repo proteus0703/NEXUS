@@ -162,12 +162,19 @@ export const NATIVE_UNVERIFIED_FLAGS: string[] = ["--max-turns", "--permission-p
  * offered to a project's run. The vendor documents this variable; whether it is honoured by 2.1.353 is shown by the start report of a run (Q1b).
  */
 export const NATIVE_FIXED_ENV: Readonly<Record<string, string>> = { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
+/**
+ * Set as well for a run of a delegated assignment, and for no other: the program returns to the project folder after every shell command,
+ * so that a command's relative paths are read from there (delegation.ts relies on it). NEXUS cannot observe the folder itself.
+ */
+export const NATIVE_FOLDER_ENV: Readonly<Record<string, string>> = { CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" };
 
-export function nativeArgs(policy: NativePolicy, role: string, cliSessionId: string, turns: number, schema?: unknown): string[] {
+export function nativeArgs(policy: NativePolicy, role: string, cliSessionId: string, turns: number, schema?: unknown, verifies = false): string[] {
   // A role that only reads keeps the reading rules; its writing tools are denied outright, so that the program refuses them itself too.
   const reads = role !== "implementer";
   const allowed = reads ? policy.allowedTools.filter(nativeReadsOnly) : policy.allowedTools;
-  const denied = [...new Set([...policy.disallowedTools, ...(reads ? NATIVE_WRITING_TOOLS : [])])];
+  // Verification the owner delegated: the shell exists, with no rule that allows it, so that every command is put to NEXUS.
+  const shell = reads && verifies ? ["Bash"] : [];
+  const denied = [...new Set([...policy.disallowedTools, ...(reads ? NATIVE_WRITING_TOOLS.filter((t) => !shell.includes(t)) : [])])];
   // The vendor's help lists `manual` where its documentation says `default`; they are the same mode.
   const mode = policy.permissionMode === "default" ? "manual" : policy.permissionMode;
   return [
@@ -182,7 +189,7 @@ export function nativeArgs(policy: NativePolicy, role: string, cliSessionId: str
     // Skills and slash commands of installed plugins are context a run does not need; the plugins themselves stay installed for the owner's own use.
     "--disable-slash-commands",
     // Which built-in tools exist at all: the owner's, and no others, so that the program's start report lists exactly these.
-    "--tools", [...new Set(allowed.map(nativeToolName).filter((n) => !n.startsWith("mcp__")))].join(","),
+    "--tools", [...new Set([...allowed, ...shell].map(nativeToolName).filter((n) => !n.startsWith("mcp__")))].join(","),
     "--allowedTools", allowed.join(","),
     ...(denied.length === 0 ? [] : ["--disallowedTools", denied.join(",")]),
     "--model", policy.model,

@@ -9,7 +9,7 @@ import { choiceEditor, field, input } from "./config-editor.js";
 import { connectionSheet, providersSheet } from "./providers.js";
 import { defaultStanding } from "./wizard.js";
 import { accessSheet, blueprintSettings, compareSheet, evidenceSheet, newWorkspaceFields, resourceSection, workspaceSettings } from "./execution-view.js";
-import { decisionLabel, isProduct } from "./view.js";
+import { decisionLabel, isProduct, tokensLine } from "./view.js";
 import { ageText, choiceProblem, withProvider } from "./workspace.js";
 
 /** @typedef {import("../../src/ui/model.js").ConfigPayload} ConfigPayload */
@@ -317,7 +317,7 @@ const NO_CEILING = { value: "", label: "No ceiling" };
 export function effortLine(row) {
   const what = row.status === "exempt" ? "left as configured (local model)" : row.status === "refused" ? "no permitted setting, nothing sent" : row.applied === null ? "no setting sent"
     : `${(LEVEL_NAME[row.applied] ?? row.applied).toLowerCase()} effort, ${row.mode === "auto" ? "automatic" : "fixed"}`;
-  const used = row.usage === null ? "usage unknown" : `${row.usage.inputTokens} tokens in, ${row.usage.outputTokens} out`;
+  const used = row.usage === null ? "usage unknown" : tokensLine(row.usage);
   return `${ROLE[row.role]}, ${row.step.toLowerCase().replaceAll("_", " ")}: ${what}. ${row.rationale.join("; ")}. ${row.status === "refused" ? (row.via === "simulated" ? "Simulation only: no provider was asked or admitted, and no model was called" : "The provider program was not started") : row.via === "simulated" ? "Simulated: no model was called" : used}.`;
 }
 

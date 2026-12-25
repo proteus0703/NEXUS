@@ -63,6 +63,14 @@ nothing. A finding means no candidate.
 - [ ] Turn on the host's secret scanning if it has one.
 - [ ] Turn on private vulnerability reporting, and see that the **Report a vulnerability** button is there.
 
+### A later update
+
+- Build a new candidate and check it as above.
+- Replace the files of the publication repository with the candidate's, so that a file no longer published is removed too.
+  Read the whole difference before committing.
+- Commit there with `TZ=UTC` and push that one commit, without forcing: the public history is kept.
+- Download the repository afresh and compare every file with the candidate's inventory.
+
 ## If something private went out
 
 Take the repository down or make it private at once, treat any exposed secret as compromised and replace it, and remember

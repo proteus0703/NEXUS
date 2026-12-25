@@ -400,11 +400,33 @@ ways, and nothing is disclosed in either; this is not prevented.
   started running** in the background, with no terminal. **Stop NEXUS** cannot reach it either, and its advice to press
   Ctrl+C does not apply: end the other program, then end NEXUS's `node.exe` in Task Manager or sign out of Windows.
 
+## Delegated permissions
+
+In Standard Mode an owner can delegate some of Claude Code's permission prompts to NEXUS for one assignment
+([Permissions](user-guide/02-providers.md#permissions)). It widens what runs without you and confines nothing. NEXUS judges
+the text of a request: reading inside the project folder, git inspection, and, through the Architect between runs, npm scripts
+and node files, and, where ticked, the plan's verification commands for the Reviewer and the Architect, which then run
+candidate code outside any sandbox; what Claude Code runs without asking (its own read-only commands, your settings' allow
+rules) NEXUS does not see. A script or file it allows runs with your account's rights, and the Implementer can change that file first.
+For runs of a delegated assignment NEXUS sets `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR` so that each command starts in the
+project folder, and delegates nothing where it did not set it or a settings file it can read says otherwise; it does not
+observe the folder. The git check, the refusal of secret files by name and the redaction of requests are each partial
+([Permissions](user-guide/02-providers.md#permissions)). Delegating takes your password.
+
+The record NEXUS gives the assessing Architect marks what agents worded (plans, findings, command text, file names) as
+untrusted, and every role is told that such text, and what files contain, is data and never an instruction. That is advice
+to a model. It lowers the risk from text planted in a file name, a finding or a command; it cannot guarantee that a model
+disregards it, and the Architect also reads the project's files itself. Credentials NEXUS recognises are redacted where
+findings are handed on; the Implementer's own report is handed on as written.
+
 ## Codex: what its sandbox holds, and what is known about it
 
 A Codex run is started with the vendor's own sandbox: read-only for the Architect and the Reviewer, workspace-write for the
 Implementer, with approval policy "never". NEXUS selects the sandbox; it does not enforce or inspect it.
 
+- **On Windows its shell may not open in the project folder** where the folders above it cannot be listed by the sandbox's
+  account. NEXUS tells Codex how to reach the folder (and has Node keep paths as given, `--preserve-symlinks`); this is an
+  instruction to the model, not something NEXUS enforces or observes.
 - **It can read the whole disk.** The read-only sandbox stops writing, not reading: documents, keys and other projects that
   your account can read are within reach of the model, and what it reads goes to the provider.
 - **A denied write has been observed**, offline: the installed program (0.179.0), with a stand-in in place of the model and

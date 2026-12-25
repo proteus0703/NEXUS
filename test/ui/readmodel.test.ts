@@ -173,7 +173,7 @@ const assignmentIn = (state: Assignment["state"], extra: Partial<Assignment> = {
 const base = { halted: false, openRequest: null, unrecoveredRun: false, running: false, confirmable: false };
 
 test("controls per state match the workflow's published rules (independent table)", () => {
-  const pausable = new Set(["ASSIGNED", "ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "ARCHITECT_ASSESSMENT", "REQUIREMENTS_APPROVAL", "AWAITING_OWNER_APPROVAL"]);
+  const pausable = new Set(["ASSIGNED", "ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "ARCHITECT_ASSESSMENT", "DELEGATION_DECISION", "REQUIREMENTS_APPROVAL", "AWAITING_OWNER_APPROVAL"]);
   for (const s of STATES) {
     const c = deriveControls({ ...base, assignment: assignmentIn(s) });
     assert.equal(c.start, s === "ASSIGNED", `start in ${s}`);

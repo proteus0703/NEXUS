@@ -41,6 +41,8 @@ export interface RunReport {
   unconfirmed?: boolean;
   /** Standard Mode: how many times the provider's own tools acted. NEXUS recorded each; it did not mediate them. */
   nativeToolUses?: number;
+  /** What the provider's own program says it refused. */
+  denied?: Array<{ tool: string; input: Record<string, unknown> }>;
 }
 
 export interface SuperviseOptions {
@@ -49,6 +51,8 @@ export interface SuperviseOptions {
    * program's own to call for a prompt. The model using it as a tool is not a prompt, and ends the run.
    */
   promptTool?: string;
+  /** Tools this run has besides what its role keeps of the connection's: verification the owner delegated. */
+  also?: readonly string[];
   runId: string;
   adapter: ProviderAdapter;
   connection: Connection;
@@ -126,6 +130,7 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
   /** The reported costs added up, and whether a report came without one: the total is then not known. */
   let reportedCost = 0;
   let costless = false;
+  let unsaid = false;
   const record = (outcome: ToolRecord["outcome"], code: string): boolean => {
     try { o.record({ runId: o.runId, seq: 0, tool: "run", subject: c.id, inputSha256: "", outcome, code, at: new Date().toISOString() }); return true; }
     catch { return false; }
@@ -133,7 +138,7 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
   /** Standard Mode (NEXUS-13): the tools of the provider's own program that the owner approved, by name. */
   const native = c.execution === "native";
   /** A reviewer keeps only the reading tools, whatever the connection names: the same narrowing the launch plan applies. */
-  const nativeNames = new Set(nativeRulesFor(c.nativeTools ?? [], o.session?.owner?.role).map(nativeToolName));
+  const nativeNames = new Set([...nativeRulesFor(c.nativeTools ?? [], o.session?.owner?.role), ...(o.also ?? [])].map(nativeToolName));
   /**
    * What the provider's program has around it that is the owner's own configuration of it (plugins, other tool servers, hooks, subagents, background
    * tasks, an allowed permission mode). These stay in force under the provider's own rules and are recorded. What a subagent reports using is
@@ -143,6 +148,7 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
   const nativeAllowed = (name: string): boolean => native && nativeNames.has(nativeToolName(name));
   const plannedMode = canonicalMode(o.plannedPermissionMode ?? c.permissionMode ?? "");
   let nativeUses = 0;
+  let denied: RunReport["denied"];
   let refused: (() => string[]) | undefined;
   /** Set once the adapter has started a run, and once a result has arrived. */
   let run: ProviderRun | undefined;
@@ -155,7 +161,7 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
       return { status: "failed", code: "RECORDING_FAILED", reason: "the outcome could not be recorded", turns, usage: used, started: ran(), answered };
     }
     const outsidePlan = refused?.() ?? [];
-    return { status, code, reason, turns, usage: used, started: ran(), answered, ...(code === "COMPLETED" ? { output } : {}), ...(outsidePlan.length ? { outsidePlan } : {}), ...(nativeUses ? { nativeToolUses: nativeUses } : {}) };
+    return { status, code, reason, turns, usage: used, started: ran(), answered, ...(code === "COMPLETED" ? { output } : {}), ...(outsidePlan.length ? { outsidePlan } : {}), ...(nativeUses ? { nativeToolUses: nativeUses } : {}), ...(denied ? { denied } : {}) };
   };
 
   // Live execution runs only for a native connection the owner authorised for this configuration, with an adapter that says it is live.
@@ -269,6 +275,11 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
         used.costUsdEstimate = costless ? null : reportedCost;
         used.inputTokens += e.inputTokens;
         used.outputTokens += e.outputTokens;
+        // A cached count is believed only where it is a part of the input it is said of; a total not every report gave says so.
+        const cached = e.cachedInputTokens !== undefined && count(e.cachedInputTokens) && e.cachedInputTokens <= e.inputTokens ? e.cachedInputTokens : undefined;
+        if (cached !== undefined) used.cachedInputTokens = (used.cachedInputTokens ?? 0) + cached;
+        unsaid ||= cached === undefined;
+        if (unsaid && used.cachedInputTokens !== undefined) used.cachedPartial = true;
         used.reports += 1;
         try { o.onUsage?.({ inputTokens: e.inputTokens, outputTokens: e.outputTokens, costUsdEstimate: cost }); }
         catch { return { code: "RECORDING_FAILED", reason: "what the run used could not be recorded" }; }
@@ -285,6 +296,7 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
         turns = e.turns;
         answered = true;
         result = { completed: true, output: e.output };
+        denied = e.denied;
         try { o.onAnswer?.(turns); } catch { /* the report says it too */ }
         return null;
       default: return { code: "PROTOCOL", reason: "an event of an unknown kind" };

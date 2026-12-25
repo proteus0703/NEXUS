@@ -149,7 +149,7 @@ import { claudeMediatedAdapter, type MediatedLauncher } from "../../src/adapters
 
 test("what a run used is reported from the result", async () => {
   const out = await events([init(), result({ total_cost_usd: 0.25, usage: { input_tokens: 10, cache_creation_input_tokens: 5, cache_read_input_tokens: 1, output_tokens: 7 } })]);
-  assert.deepEqual(out.at(-2), { type: "usage", inputTokens: 16, outputTokens: 7, costUsdEstimate: 0.25 });
+  assert.deepEqual(out.at(-2), { type: "usage", inputTokens: 16, outputTokens: 7, costUsdEstimate: 0.25, cachedInputTokens: 1 });
   assert.equal(out.at(-1)!.type, "completed");
   const costless = await events([init(), result({ usage: { input_tokens: 1, output_tokens: 1 } })]);
   assert.deepEqual(costless.at(-2), { type: "usage", inputTokens: 1, outputTokens: 1, costUsdEstimate: null });

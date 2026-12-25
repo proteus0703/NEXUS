@@ -76,7 +76,9 @@ export function deliveryView(engine: Engine, db: Db, projectId: string, assignme
   for (const c of h.candidates) for (const change of report(c.id)?.changes ?? []) files.set(change.path, change.description);
 
   const requirements = engine.registry.getSnapshot(projectId, a.snapshotId)?.requirements ?? [];
-  const results = new Map((assessment?.results ?? []).map((r) => [r.requirementId, r.result] as const));
+  const results = new Map((assessment?.results ?? []).map((r) => [r.requirementId,
+    // "Not met" only for a fault the Architect classed as the work's own; an access problem is not checked, and no cause is neither.
+    r.result !== "unmet" || r.cause === "implementation" ? r.result : r.cause === "operational" ? "unverified" : "unclear"] as const));
   const partial = (latest?.requirementCoverage ?? []).filter((c) => c.status !== "implemented").map((c) => `Reported as ${c.status.replaceAll("_", " ")}: requirement ${c.requirementId}.`);
   const accepted = h.transitions.filter((t) => t.event === "OWNER_ACCEPTED").at(-1)?.at ?? null;
 

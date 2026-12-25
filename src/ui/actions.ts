@@ -34,7 +34,7 @@ import { configurationDigest } from "../capabilities/connection.ts";
 export type Body = Record<string, unknown>;
 export const ROUTES = [
   "assignments", "assignment-revise", "start", "step", "run", "pause", "resume", "halt", "clear-halt", "decision", "confirm", "recover", "preferences",
-  "completed-work-take", "completed-work-run-again", "time-limits",
+  "completed-work-take", "completed-work-run-again", "time-limits", "assignment-unattended", "assignment-correct", "assignment-delegate", "assignment-allow-escalated",
   "project-create", "project-rename", "project-archive", "project-settings", "project-continue", "project-pause", "project-resume", "project-halt", "project-clear-halt",
   "pause-all", "resume-all", "team", "preset-apply", "preset-save", "preset-remove", "connection-test", "connection-save", "connection-remove", "limits",
   "host-folders", "project-blueprint", "blueprint-summary", "delivery-open",
@@ -192,6 +192,52 @@ export class UiActions {
         return { outcome: "applied", state: r.outcome === "applied" ? r.assignment.state : null };
       }
       case "recover": return { recovered: e.recover() };
+      // NXR-1: leaving an assignment unattended only narrows what runs, and coming back restores what was consented to.
+      case "assignment-unattended": {
+        const projectId = this.#project(b.projectId);
+        const assignmentId = text(b, "assignmentId", 80);
+        if (!e.get(projectId, assignmentId)) throw new NexusError("ASSIGNMENT_NOT_FOUND", "assignment not found");
+        const on = b.on;
+        if (typeof on !== "boolean") throw bad("on is true or false");
+        const providers = this.#standIn();
+        const phase = on ? "permission requests refused without asking" : "permission requests asked again";
+        e.approvals.ownerChoice(cred, { phase, projectId, assignmentId, claimed: { on }, stepUp: null }, () => providers.setUnattended(projectId, assignmentId, on));
+        return { on };
+      }
+      // NXR-5: the owner sends a blocked assessment's findings to the Implementer, instead of repeating the assessment.
+      case "assignment-correct": {
+        const projectId = this.#project(b.projectId);
+        const assignmentId = text(b, "assignmentId", 80);
+        this.#assertNotArchived(projectId);
+        const state = e.correctFromAssessment(cred, projectId, assignmentId).state;
+        this.#scheduler.reconsider();
+        this.#progress(projectId, assignmentId);
+        return { state };
+      }
+      // NXR-1: this is what widens what may run, so it is the signed-in owner's, against the disclosure as it was shown.
+      case "assignment-delegate": {
+        const projectId = this.#project(b.projectId);
+        const assignmentId = text(b, "assignmentId", 80);
+        this.#assertNotArchived(projectId);
+        if (!e.get(projectId, assignmentId)) throw new NexusError("ASSIGNMENT_NOT_FOUND", "assignment not found");
+        const on = b.on;
+        if (typeof on !== "boolean") throw bad("on is true or false");
+        const classes = b.classes ?? [];
+        if (!Array.isArray(classes)) throw bad("classes is a list");
+        const providers = this.#standIn();
+        e.approvals.ownerChoice(cred, { phase: on ? "permissions delegated" : "delegated permissions taken back", projectId, assignmentId, claimed: { on, classes }, stepUp: on ? stepUpFor(route, b)!.action : null },
+          (owner) => providers.setDelegation(projectId, assignmentId, on ? { classes, disclosure: b.disclosure, by: owner.id } : null));
+        return { on };
+      }
+      case "assignment-allow-escalated": {
+        const projectId = this.#project(b.projectId);
+        const assignmentId = text(b, "assignmentId", 80);
+        this.#assertNotArchived(projectId);
+        const state = e.allowEscalated(cred, projectId, assignmentId, b.commands).state;
+        this.#scheduler.reconsider();
+        this.#progress(projectId, assignmentId);
+        return { state };
+      }
       case "completed-work-take": {
         const state = e.takeCompletedWork(cred, text(b, "projectId"), text(b, "assignmentId"), text(b, "runId", 80)).state;
         this.#scheduler.reconsider();
