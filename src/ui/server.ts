@@ -31,6 +31,7 @@ import { disabledModel, type ExecutionService } from "../execution/service.ts";
 import { assignmentRequirements, buildAssignmentModel, buildOverview, type ModelContext } from "./readmodel.ts";
 import { buildEvidencePackageAsync } from "../export/package.ts";
 import { keyFolderOf } from "../export/signing.ts";
+import { describeFailure } from "./diagnostics.ts";
 import { LIMIT_RANGES } from "../isolation/limits.ts";
 import { createAuthHttp, DEVICE_HEADER, SESSION_HEADER } from "../auth/http.ts";
 import { createChannels, openIdentity, SEALED_HEADER } from "../auth/channel.ts";
@@ -419,7 +420,11 @@ export async function createUiServer(opts: UiServerOptions): Promise<UiServer> {
         const allow = (e as { allow?: unknown }).allow;
         fail(res, e.status, e.code, e.message, typeof allow === "string" ? { Allow: allow } : {});
       } else if (e instanceof NexusError) fail(res, statusFor(e.code), e.code, e.message);
-      else fail(res, 500, "INTERNAL", "internal error");
+      else {
+        const d = describeFailure(e);
+        console.error(`NEXUS internal error ${d.reference}: ${d.kind} at ${d.at.join(" < ") || "an unknown place"}`);
+        fail(res, 500, "INTERNAL", `internal error (reference ${d.reference}: ${d.kind} at ${d.at.slice(0, 2).join(" < ") || "an unknown place"})`);
+      }
     });
   };
   const server: Server = createServer(serve);

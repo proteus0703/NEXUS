@@ -104,6 +104,8 @@ export interface ResultEvent {
   type: "result"; subtype: ResultSubtype; session_id: string; is_error: boolean; num_turns: number;
   result?: string; stop_reason: string | null; terminal_reason?: string; total_cost_usd?: number;
   permission_denials: number; errors: string[];
+  /** What was refused, as the program lists it: in memory only, and redacted before anything is kept. */
+  denied?: Array<{ tool: string; input: Record<string, unknown> }>;
   /** Present only when the CLI reports valid structured output. Kept RAW: it is never fixed up or re-shaped. */
   structured_output?: unknown;
 }

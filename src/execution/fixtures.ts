@@ -71,8 +71,8 @@ async function architect(req: AgentRequest, session: ExecutionSession): Promise<
   const result: VerificationResult = {
     schema: "nexus.verification-result/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId: req.input.candidateId,
     overall: same ? "pass" : "fail",
-    results: req.input.requirements.map((r) => ({ requirementId: r.id, result: same ? "met" as const : "unmet" as const, evidence: [{ kind: "note" as const, ref: now }] })),
-    ...(req.context.delivery ? { delivery: { result: same ? "met" as const : "unmet" as const, evidence: [{ kind: "note" as const, ref: now }] } } : {}),
+    results: req.input.requirements.map((r) => ({ requirementId: r.id, result: same ? "met" as const : "unmet" as const, ...(same ? {} : { cause: "implementation" as const }), evidence: [{ kind: "note" as const, ref: now }] })),
+    ...(req.context.delivery ? { delivery: { result: same ? "met" as const : "unmet" as const, ...(same ? {} : { cause: "implementation" as const }), evidence: [{ kind: "note" as const, ref: now }] } } : {}),
   };
   return completed(result);
 }

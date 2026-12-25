@@ -81,6 +81,13 @@ export function answerDocument(said: string): unknown {
   return fenced ? document(fenced[1]!.trim()) : said;
 }
 
+/**
+ * Observed (live qualification, 2026-12-24, and reproduced with `codex sandbox`, no model): the sandbox's account may read the working folder but
+ * not list the folders above it. PowerShell then opens at a drive root, so that relative paths miss and a listing covers the drive; Node cannot
+ * resolve a script's path. This is what works there. It grants nothing: it is how to use what the sandbox already allows.
+ */
+export const CODEX_WINDOWS_SHELL = "\n\nYour shell may open outside the working folder. Begin every PowerShell command with exactly this, then use relative paths, and never list or search outside the working folder:\n$env:NODE_OPTIONS='--preserve-symlinks --preserve-symlinks-main'; New-PSDrive -Name NX -PSProvider FileSystem -Root ([Environment]::CurrentDirectory) | Out-Null; Set-Location NX:\\;\nFor git use: git -c safe.directory=* <arguments>.";
+
 type Line = Record<string, unknown>;
 const text = (v: unknown, max = 300): string => (typeof v === "string" ? v : "").slice(0, max);
 const whole = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0);
@@ -155,7 +162,7 @@ export function codexAdapter(o: CodexAdapterOptions): ProviderAdapter {
             proc = o.launcher.launch({
               executable: "codex", args: codexArgs({ model: request.model, sandbox, cwd: o.workspaceRoot, web: nativeRulesFor(c.nativeTools ?? [], o.role).map(nativeToolName).includes(CODEX_TOOLS.web), ...(request.effort === undefined ? {} : { effort: request.effort }), ...(schema === undefined ? {} : { outputSchema: ANSWER_SCHEMA_FILE }) }),
               ...(schema === undefined ? {} : { answerSchema: JSON.stringify(schema) }),
-              cwd: o.workspaceRoot, input: taskWithContract(request.prompt), signal: request.signal, timeoutMs: Math.min(o.timeoutMs, request.authorisedMs ?? o.timeoutMs), env,
+              cwd: o.workspaceRoot, input: taskWithContract(request.prompt) + (process.platform === "win32" ? CODEX_WINDOWS_SHELL : ""), signal: request.signal, timeoutMs: Math.min(o.timeoutMs, request.authorisedMs ?? o.timeoutMs), env,
             });
           } catch (e) { yield no(`the program could not be started: ${(e as Error).message}`); return; }
 
@@ -182,7 +189,8 @@ export function codexAdapter(o: CodexAdapterOptions): ProviderAdapter {
             if (type === "turn.completed") {
               turns += 1;
               const u = (line.usage ?? {}) as Line;
-              yield { type: "usage", inputTokens: whole(u.input_tokens), outputTokens: whole(u.output_tokens), costUsdEstimate: null };
+              // Codex's input_tokens already includes what it names as cached.
+              yield { type: "usage", inputTokens: whole(u.input_tokens), outputTokens: whole(u.output_tokens), costUsdEstimate: null, ...(Number.isSafeInteger(u.cached_input_tokens) && (u.cached_input_tokens as number) >= 0 ? { cachedInputTokens: u.cached_input_tokens as number } : {}) };
             } else if (type === "turn.failed" || type === "error") {
               failed = true;
               const said = text((line.error as Line | undefined)?.message) || text(line.message) || "Codex reported a failure";

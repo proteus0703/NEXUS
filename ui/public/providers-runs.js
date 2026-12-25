@@ -5,6 +5,7 @@
 
 import { details, el, stamp, zoneLine } from "./dom.js";
 import { picker } from "./picker.js";
+import { tokensLine } from "./view.js";
 
 /** @typedef {import("../../src/runner/model.js").ProvidersModel} ProvidersModel */
 /** @typedef {import("../../src/runner/model.js").ConnectionModel} ConnectionModel */
@@ -356,7 +357,7 @@ export function providerRunsSheet(get, view) {
         el("h4", { text: "What each role could use of it" }),
         el("ul", null, ...c.compatibility.map((r) => el("li", { text: may(r) }))),
         c.values.execution === "native" && !expert ? quiet(c.values.adapterId === "codex" ? "Codex does the work itself and asks nobody; its own sandbox decides what is refused. NEXUS records what Codex reports and does not confine it." : "The provider's own program does the work with these tools of its own, under its own permission rules. NEXUS records what it reports and does not confine it.") : null,
-        quiet(c.usage.runs === 0 ? "Not used by any run yet." : `Used by ${count(c.usage.runs, "run")} so far: ${c.usage.inputTokens} input and ${c.usage.outputTokens} output tokens, reported cost USD ${c.usage.reportedCostUsd}${c.usage.unreported ? `; ${count(c.usage.unreported, "run")} reported no usage` : ""}${c.usage.unknownCost ? `; the cost of ${count(c.usage.unknownCost, "run")} is not known in full` : ""}.`),
+        quiet(c.usage.runs === 0 ? "Not used by any run yet." : `Used by ${count(c.usage.runs, "run")} so far: ${tokensLine(c.usage)}, reported cost USD ${c.usage.reportedCostUsd}${c.usage.unreported ? `; ${count(c.usage.unreported, "run")} reported no usage` : ""}${c.usage.unknownCost ? `; the cost of ${count(c.usage.unknownCost, "run")} is not known in full` : ""}.`),
         c.editable ? actions(
           button("Change", () => { draft.form = formOf(c); opened(draft).add("make-connection"); ui.redraw(); }, "quiet-button", false, `Change ${c.name}`),
           button("Remove", () => change("/api/provider-connection-remove", { id: c.id }, "Connection removed."), "quiet-button", false, `Remove ${c.name}`)) : null,
@@ -668,7 +669,7 @@ export function providerRunsSheet(get, view) {
       const detail = /** @type {RunDetail | undefined} */ (draft.detail);
       const u = p.usage;
       return [
-        el("p", { text: `${count(u.runs, "run")}; ${u.inputTokens} input and ${u.outputTokens} output tokens${u.costUsdEstimate === null ? "" : `; cost estimate USD ${u.costUsdEstimate}`}.` }),
+        el("p", { text: `${count(u.runs, "run")}; ${tokensLine(u)}${u.costUsdEstimate === null ? "" : `; cost estimate USD ${u.costUsdEstimate}`}.` }),
         u.unreported ? el("p", { text: `${count(u.unreported, "run")} reported no usage, so these totals leave ${u.unreported === 1 ? "it" : "them"} out.` }) : null,
         quiet(usageNote(p.execution, data.operational === true)),
         ...p.runs.map((r) => el("div", { class: "blk" },

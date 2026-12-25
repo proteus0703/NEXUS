@@ -537,6 +537,26 @@ const ui = {
     if (!c) return;
     void act(`/api/completed-work-${action}`, { projectId: c.projectId, assignmentId: c.id, runId }, action === "take" ? "The finished work was used." : "The step may run again.");
   },
+  /** Leaves the assignment unattended, or comes back to it. @param {boolean} on */
+  unattended: (on) => {
+    const c = modelFor(app.model, app.selection)?.panels.control.assignment;
+    if (c) void act("/api/assignment-unattended", { projectId: c.projectId, assignmentId: c.id, on }, on ? "You will not be asked; anything not approved beforehand is refused." : "You will be asked again.").then(() => refresh());
+  },
+  /** Delegates permissions for the assignment, or takes them back. @param {boolean} on @param {string[]} classes @param {string} disclosure */
+  delegate: (on, classes, disclosure) => {
+    const c = modelFor(app.model, app.selection)?.panels.control.assignment;
+    if (c) void act("/api/assignment-delegate", { projectId: c.projectId, assignmentId: c.id, on, classes, disclosure }, on ? "Delegated for this assignment." : "The delegation was taken back.").then(() => refresh());
+  },
+  /** @param {string[]} commands */
+  allowEscalated: (commands) => {
+    const c = modelFor(app.model, app.selection)?.panels.control.assignment;
+    if (c) void act("/api/assignment-allow-escalated", { projectId: c.projectId, assignmentId: c.id, commands }, "Allowed. The Implementer continues.").then(() => refresh());
+  },
+  /** Sends a blocked assessment's findings to the Implementer. */
+  correct: () => {
+    const c = modelFor(app.model, app.selection)?.panels.control.assignment;
+    if (c) void act("/api/assignment-correct", { projectId: c.projectId, assignmentId: c.id }, "The findings were sent to the Implementer.").then(() => refresh());
+  },
   /** @param {string} projectId @param {string} assignmentId */
   open: (projectId, assignmentId) => choose(projectId, assignmentId),
   /** What a refused step names, from the message that says why. @param {"role" | "consent" | "connection" | "project" | "limits"} open @param {Role} role */
@@ -674,7 +694,8 @@ function renderPrompts(o) {
       el("pre", { text: p.detail }),
       el("div", { class: "ask-actions" },
         el("button", { type: "button", text: `Refuse ${p.tool}`, onclick: answer("deny") }),
-        el("button", { type: "button", class: "primary", text: `Allow ${p.tool} this once`, onclick: answer("allow") })));
+        el("button", { type: "button", class: "primary", text: `Allow ${p.tool} this once`, onclick: answer("allow") }),
+        el("button", { type: "button", class: "quiet-button", text: "Stop asking for this assignment", onclick: () => { void act("/api/assignment-unattended", { projectId: p.projectId, assignmentId: p.assignmentId, on: true }, "You will not be asked; anything not approved beforehand is refused.").then(() => refresh()); } })));
   }));
 }
 

@@ -3,7 +3,7 @@
  * Unknown fields are rejected; approval-like fields are reported as SELF_APPROVAL_ATTEMPT.
  */
 import type {
-  CorrectionRequest, DocumentTypes, ImplementationAssignment, ImplementationReport, OwnerApprovalRequest, ReviewFindings, VerificationResult,
+  CorrectionRequest, DocumentTypes, ImplementationAssignment, ImplementationReport, OwnerApprovalRequest, ReviewFindings, VerificationResult, DecisionResult,
 } from "./documents.ts";
 import { DELIVERY_KINDS, DELIVERY_REACH } from "./documents.ts";
 
@@ -134,6 +134,8 @@ const SCHEMAS: Record<SchemaName, Check> = {
     summary: text(),
     tasks: arr(obj({ id: id(), description: text(), requirementIds }), { min: 1, max: 100 }),
     workspace: obj({ root: str({ max: 500 }), allowedPaths: arr(str({ max: 300 }), { min: 1, max: 100 }) }),
+    capabilities: opt(arr(obj({ command: str({ max: 500 }), why: str({ max: 300 }) }), { min: 0, max: 20 })),
+    verification: opt(arr(obj({ command: str({ max: 500 }), why: str({ max: 300 }) }), { min: 0, max: 10 })),
   }, (v, p, e) => unique(v.tasks, (t) => t.id, join(p, "tasks"), e, "task id")),
 
   reviewFindings: obj<ReviewFindings>({
@@ -153,19 +155,28 @@ const SCHEMAS: Record<SchemaName, Check> = {
     schema: lit("nexus.correction-request/1"),
     assignmentId: id(), sessionId: id(), candidateId: id(),
     cycle: int({ min: 1 }), maxCycles: int({ min: 1 }),
-    blockingFindings: arr(obj({ id: id(), requirementIds, description: text() }), { min: 1, max: 200 }),
+    // Long enough for everything an Architect's assessment may cite (50 items of 500 characters), so that none of it is cut.
+    blockingFindings: arr(obj({ id: id(), requirementIds, description: text(40_000) }), { min: 1, max: 200 }),
   }, (v, p, e) => {
     if (v.cycle > v.maxCycles) err(e, join(p, "cycle"), "CONSISTENCY", "cycle exceeds maxCycles");
   }),
 
+  decisionResult: obj<DecisionResult>({
+    schema: lit("nexus.decision-result/1"),
+    assignmentId: id(), sessionId: id(), candidateId: id(),
+    decisions: arr(obj({ requestId: id(), decision: oneOf(["allow", "refuse", "escalate"]), reason: text(500), instruction: optBlank(text(500)) }), { min: 1, max: 200 }),
+  }, (v, p, e) => unique(v.decisions, (d) => d.requestId, join(p, "decisions"), e, "request id")),
+
   verificationResult: obj<VerificationResult>({
     schema: lit("nexus.verification-result/1"),
     assignmentId: id(), sessionId: id(), candidateId: id(), overall: oneOf(["pass", "fail"]),
-    results: arr(obj({ requirementId: id(), result: oneOf(["met", "unmet"]), evidence: evidenceList }), { min: 1, max: 200 }),
-    delivery: opt(obj({ result: oneOf(["met", "unmet"]), evidence: evidenceList })),
+    results: arr(obj({ requirementId: id(), result: oneOf(["met", "unmet", "unverified"]), cause: optBlank(oneOf(["implementation", "operational", "unclear"])), evidence: evidenceList }), { min: 1, max: 200 }),
+    delivery: opt(obj({ result: oneOf(["met", "unmet", "unverified"]), cause: optBlank(oneOf(["implementation", "operational", "unclear"])), evidence: evidenceList })),
+    accessProblem: optBlank(text()),
+    ownerDecision: optBlank(text()),
   }, (v, p, e) => {
     unique(v.results, (r) => r.requirementId, join(p, "results"), e, "requirement id");
-    const allMet = v.results.every((r) => r.result === "met") && v.delivery?.result !== "unmet";
+    const allMet = v.results.every((r) => r.result === "met") && (v.delivery === undefined || v.delivery.result === "met");
     if ((v.overall === "pass") !== allMet) err(e, join(p, "overall"), "CONSISTENCY", "overall must be pass exactly when every requirement is met, and the delivery instructions where they are judged");
   }),
 

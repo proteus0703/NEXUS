@@ -14,7 +14,7 @@ import type { ProcessExit, StreamLimits } from "./contract.ts";
 import { document, claudeEvents } from "./events.ts";
 import { documentSchemaForTask } from "./envelope.ts";
 import { buildChildEnvironment } from "./launch-plan.ts";
-import { nativeArgs, NATIVE_FIXED_ENV, NATIVE_UNVERIFIED_FLAGS, standardPolicy, validateNativePolicy } from "./native-plan.ts";
+import { nativeArgs, NATIVE_FIXED_ENV, NATIVE_FOLDER_ENV, NATIVE_UNVERIFIED_FLAGS, standardPolicy, validateNativePolicy } from "./native-plan.ts";
 
 const EFFORT = ["low", "medium", "high", "xhigh", "max"] as const;
 const PLACEHOLDER_TOOL = "mcp__nexus__approve";
@@ -50,6 +50,10 @@ export interface NativeAdapterOptions {
    * Whatever it opened is closed when the run is over, however it ends.
    */
   prompts?: (signal: AbortSignal, lifetimeMs: number) => Promise<NativePrompts>;
+  /** The assignment is delegated: the program is started to return to the project folder after each shell command. */
+  fixFolder?: boolean;
+  /** A reading role that may run the delegated verification commands, each put to NEXUS. */
+  verifies?: boolean;
   newSessionId?: () => string;
 }
 
@@ -74,10 +78,10 @@ export function claudeNativeAdapter(o: NativeAdapterOptions): ProviderAdapter {
           const effort = EFFORT.find((e) => e === request.effort);
           if (request.effort !== undefined && effort === undefined) { yield { type: "failed", blocked: false, reason: `the program has no reasoning setting called ${String(request.effort).slice(0, 40)}` }; return; }
           if (c.execution !== "native" || c.permissionMode === undefined) { yield { type: "failed", blocked: false, reason: "this is not a Standard Mode connection with a permission mode" }; return; }
-          const base = { model: request.model, allowedTools: nativeRulesFor(c.nativeTools ?? [], o.role), permissionMode: c.permissionMode, effort,
+          const base = { model: request.model, allowedTools: nativeRulesFor(c.nativeTools ?? [], o.role), permissionMode: o.verifies ? "default" : c.permissionMode, effort,
             maxTurns: o.maxTurns, maxBudgetUsd: o.maxBudgetUsd, timeoutMs: Math.min(o.timeoutMs, request.authorisedMs ?? o.timeoutMs), limits: o.limits };
           // Judged once before anything is opened for it, with the tool's name standing in for the file that does not exist yet.
-          const wanted = nativeAsks(c) && o.prompts !== undefined;
+          const wanted = (nativeAsks(c) || o.verifies === true) && o.prompts !== undefined;
           const first = validateNativePolicy(standardPolicy(o.workspaceRoot, { ...base, permissionPromptTool: wanted ? PLACEHOLDER_TOOL : null, mcpConfigPath: wanted ? o.workspaceRoot : null }));
           if (!first.ok) { yield { type: "failed", blocked: false, reason: `the launch is refused: ${first.errors.map((e) => `${e.code}: ${e.message}`).join("; ").slice(0, 300)}` }; return; }
           if (cancelled || request.signal.aborted) return;
@@ -97,8 +101,8 @@ export function claudeNativeAdapter(o: NativeAdapterOptions): ProviderAdapter {
           const sessionId = (o.newSessionId ?? randomUUID)();
           try {
             proc = o.launcher.launch({
-              executable: "claude", args: nativeArgs(policy, o.role, sessionId, o.maxTurns, documentSchemaForTask(request.prompt)), cwd: o.workspaceRoot, input: request.prompt, signal: request.signal, timeoutMs: policy.timeoutMs,
-              env: { ...buildChildEnvironment(o.envSource(), { allow: policy.envAllow, scrub: policy.envScrub, configDir: null }), ...NATIVE_FIXED_ENV, ...(asking?.env ?? {}) },
+              executable: "claude", args: nativeArgs(policy, o.role, sessionId, o.maxTurns, documentSchemaForTask(request.prompt), o.verifies === true), cwd: o.workspaceRoot, input: request.prompt, signal: request.signal, timeoutMs: policy.timeoutMs,
+              env: { ...buildChildEnvironment(o.envSource(), { allow: policy.envAllow, scrub: policy.envScrub, configDir: null }), ...NATIVE_FIXED_ENV, ...(o.fixFolder ? NATIVE_FOLDER_ENV : {}), ...(asking?.env ?? {}) },
             });
           } catch (e) { yield { type: "failed", blocked: false, reason: `the program could not be started: ${(e as Error).message}`.slice(0, 300) }; return; }
           for await (const event of claudeEvents(proc.lines, { sessionId, limits: o.limits, ...(o.noKeyMeans ? { noKeyMeans: o.noKeyMeans } : {}) })) {

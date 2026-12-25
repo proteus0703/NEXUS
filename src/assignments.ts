@@ -75,7 +75,9 @@ export function createAssignment(db: Db, now: () => string, input: {
   });
 }
 
-const BLOCKING_EVENTS: Event[] = ["AGENT_BLOCKED", "OUTPUT_INVALID", "INTERRUPT_DETECTED", "CORRECTION_LIMIT_REACHED", "ASSESSMENT_FAILED"];
+const BLOCKING_EVENTS: Event[] = ["AGENT_BLOCKED", "OUTPUT_INVALID", "INTERRUPT_DETECTED", "CORRECTION_LIMIT_REACHED", "ASSESSMENT_FAILED", "DECISIONS_ESCALATED"];
+/** Each starts a correction cycle, so none is allowed once the limit is reached. */
+const CORRECTING_EVENTS: readonly Event[] = ["REVIEW_FAILED", "DELIVERY_REJECTED", "ASSESSMENT_CORRECTION", "ASSESSMENT_SENT_TO_CORRECTION"];
 
 export function applyTransition(db: Db, now: () => string, input: {
   projectId: string; assignmentId: string; event: Event; actor: Actor; reason?: string; blockReason?: string;
@@ -106,7 +108,7 @@ export function applyTransition(db: Db, now: () => string, input: {
       throw new NexusError("ILLEGAL_TRANSITION", `${cur.state} can only be rejected while an interrupted run awaits a decision`, { from: cur.state, event });
     }
     if (event === "RECOVERY_ACKNOWLEDGED" && !cur.interruptedRunId) throw new NexusError("ILLEGAL_TRANSITION", "there is no interrupted run to acknowledge", { from: cur.state, event });
-    if ((event === "REVIEW_FAILED" || event === "DELIVERY_REJECTED") && cur.correctionCycle >= cur.maxCorrectionCycles) throw new NexusError("CORRECTION_LIMIT", `correction limit reached; ${event} is not allowed`);
+    if (CORRECTING_EVENTS.includes(event) && cur.correctionCycle >= cur.maxCorrectionCycles) throw new NexusError("CORRECTION_LIMIT", `correction limit reached; ${event} is not allowed`);
     if (event === "CORRECTION_LIMIT_REACHED" && cur.correctionCycle < cur.maxCorrectionCycles) throw new NexusError("CORRECTION_LIMIT", "correction budget remains; limit event not allowed");
     if (BLOCKING_EVENTS.includes(event) && !input.blockReason) throw new NexusError("INVALID_INPUT", `${event} requires a blockReason`);
 
@@ -122,7 +124,11 @@ export function applyTransition(db: Db, now: () => string, input: {
       case "RECOVERY_ACKNOWLEDGED": interruptedRunId = null; break;
       case "UNBLOCK_RETRY": case "RECOVER_RETRY": case "AUTO_RESUME": case "AUTO_RETRY": retryState = null; blockReason = null; break;
       case "EXTEND_CORRECTION_LIMIT": maxCorrectionCycles += 1; correctionCycle += 1; retryState = null; blockReason = null; break;
-      case "REVIEW_FAILED": case "DELIVERY_REJECTED": correctionCycle += 1; break;
+      // What the owner does not allow is done without: the work goes on to its review.
+      case "DECISIONS_ESCALATED": retryState = "INDEPENDENT_REVIEW"; blockReason = input.blockReason ?? null; break;
+      case "DECISIONS_OWNER_GRANTED": retryState = null; blockReason = null; break;
+      case "REVIEW_FAILED": case "DELIVERY_REJECTED": case "ASSESSMENT_CORRECTION": correctionCycle += 1; break;
+      case "ASSESSMENT_SENT_TO_CORRECTION": correctionCycle += 1; retryState = null; blockReason = null; break;
       case "REQUIREMENTS_REVISED":
         retryState = null; blockReason = null; correctionCycle = 0;
         if (cur.state === "PAUSED" && suspendedFrom !== "ASSIGNED") suspendedFrom = "ARCHITECTURE_ASSESSMENT";

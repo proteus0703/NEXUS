@@ -32,8 +32,8 @@ export type ProviderEvent =
   | { type: "model"; model: string }
   | { type: "billing"; billing: BillingSource }
   /** What the provider says it used since its last report. Its own figures: not a bill, and not checked by NEXUS. */
-  | { type: "usage"; inputTokens: number; outputTokens: number; costUsdEstimate: number | null }
-  | { type: "completed"; output: unknown; turns: number }
+  | { type: "usage"; inputTokens: number; outputTokens: number; costUsdEstimate: number | null; cachedInputTokens?: number }
+  | { type: "completed"; output: unknown; turns: number; denied?: Array<{ tool: string; input: Record<string, unknown> }> }
   /** `blocked`: nothing is wrong with the run, but it needs an owner decision (a usage limit, for example). */
   | { type: "failed"; blocked: boolean; reason: string }
   /** The provider's output could not be understood. */
@@ -56,7 +56,8 @@ export interface ProviderRequest {
   authorisedMs?: number;
 }
 /** A run's reports added up. The cost is null unless every report gave one. */
-export interface Usage { reports: number; inputTokens: number; outputTokens: number; costUsdEstimate: number | null }
+/** `cachedInputTokens`: the part of `inputTokens` the provider read again from its cache; absent where it did not say. */
+export interface Usage { reports: number; inputTokens: number; outputTokens: number; costUsdEstimate: number | null; cachedInputTokens?: number; cachedPartial?: boolean }
 export interface ProviderRun {
   readonly events: AsyncIterable<ProviderEvent>;
   /** Stops the provider. NEXUS has already stopped serving its tools when it calls this. */

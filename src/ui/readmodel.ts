@@ -53,7 +53,7 @@ function requestingRole(decision: string, retryState: string | null, suspendedFr
   if (decision === "extend_correction_limit") return retryState === "ARCHITECT_ASSESSMENT" ? "architect" : "reviewer";
   return roleOfState(retryState ?? suspendedFrom ?? state);
 }
-const STEP_AGENT: Record<string, Role> = { ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer", CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer" };
+const STEP_AGENT: Record<string, Role> = { ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer", CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect" };
 const OUTPUT_LIMIT = 20_000;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -158,7 +158,7 @@ export function buildAssignmentModel(ctx: ModelContext, projectId: string, assig
   const records = runConfigs(ctx.db, h.runs.map((r) => r.id));
   const runs: RunView[] = h.runs.map((r) => {
     const c = clip(r.output);
-    return { config: runConfigView(records.get(r.id)), id: r.id, sessionId: r.sessionId, role: roleOfSession.get(r.sessionId) ?? "architect", step: r.step, attempt: r.attempt, cycle: r.cycle, status: r.status, turns: r.turns, error: r.error, output: c.output, outputClipped: c.clipped, startedAt: r.startedAt, endedAt: r.endedAt };
+    return { config: runConfigView(records.get(r.id)), id: r.id, sessionId: r.sessionId, role: roleOfSession.get(r.sessionId) ?? "architect", step: r.step, attempt: r.attempt, cycle: r.cycle, status: r.status, turns: r.turns, error: r.error, output: c.output, outputClipped: c.clipped, startedAt: r.startedAt, endedAt: r.endedAt, ...(r.asked ? { asked: r.asked } : {}) };
   });
   const rawOutput = new Map(h.runs.map((r) => [r.id, r.output] as const));
   const runsOf = (role: Role) => runs.filter((r) => r.role === role);
@@ -183,6 +183,7 @@ export function buildAssignmentModel(ctx: ModelContext, projectId: string, assig
   // The reviewer's findings only: the Architect's reasons for a correction are shown as the Architect's (ui/public/conversation.js).
   const reviews = new Set(h.runs.filter((r) => r.step === "INDEPENDENT_REVIEW").map((r) => r.id));
   const findings: FindingView[] = h.findings.filter((f) => reviews.has(f.runId)).map((f) => ({ candidateId: f.candidateId, findingId: f.findingId, severity: f.severity, requirementIds: f.requirementIds, description: f.description }));
+  const cited = (v: unknown) => (Array.isArray(v) ? v.filter(isRecord).map((e) => ({ kind: str(e.kind) ?? "", ref: str(e.ref) ?? "" })) : []);
   const verdicts: VerdictView[] = [];
   const verification: VerificationView[] = [];
   for (const r of h.runs) {
@@ -194,7 +195,9 @@ export function buildAssignmentModel(ctx: ModelContext, projectId: string, assig
     if (r.step === "ARCHITECT_ASSESSMENT" && (o.overall === "pass" || o.overall === "fail")) {
       verification.push({
         runId: r.id, candidateId: str(o.candidateId) ?? "", overall: o.overall, at: r.endedAt ?? r.startedAt,
-        results: Array.isArray(o.results) ? o.results.filter(isRecord).map((x) => ({ requirementId: str(x.requirementId) ?? "", result: str(x.result) ?? "" })) : [],
+        results: Array.isArray(o.results) ? o.results.filter(isRecord).map((x) => ({ requirementId: str(x.requirementId) ?? "", result: str(x.result) ?? "", evidence: cited(x.evidence) })) : [],
+        delivery: isRecord(o.delivery) ? { result: str(o.delivery.result) ?? "", evidence: cited(o.delivery.evidence) } : null,
+        ownerDecision: str(o.ownerDecision) ?? null,
       });
     }
   }
@@ -251,6 +254,7 @@ export function buildAssignmentModel(ctx: ModelContext, projectId: string, assig
         controls,
         approval: open ? approvalView(ctx, open) : null,
         finishedWork,
+        correctable: engine.correctable(projectId, assignmentId),
         stops: stopViews(engine, h, unrecoveredRun && !running, recoveryNote(ctx.db, projectId, assignmentId)),
         delivery: deliveryView(engine, ctx.db, projectId, assignmentId),
         snapshot: { id: snapshot.id, version: snapshot.version, digest: snapshot.digest, frozenAt: snapshot.frozenAt, requirementCount: snapshot.requirements.length },

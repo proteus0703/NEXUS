@@ -58,6 +58,7 @@ export function createOperationalEnv(opts: { dir: string; auth: OwnerAuth; delay
   const providers = opts.providers && execution ? new ProviderService({ db, dir, execution, authenticator: opts.auth.authenticator, operational: true, ...(opts.syntheticForTests === true ? { syntheticForTests: true } : {}), ...opts.programs }) : undefined;
   const routed = execution ? execution.route(simulated) : simulated;
   const engine = new Engine({ db, hooks: providerHooks(db, runHooks(db), providers, execution), authenticator: opts.auth.authenticator, agents: providers ? providers.route(routed) : routed });
+  if (providers) engine.delegationContext = (projectId) => providers.delegationContext(projectId);
   execution?.releaseUnrecorded((id) => engine.registry.getProject(id) !== null);
   if (existed) engine.recover();
   providers?.recover();

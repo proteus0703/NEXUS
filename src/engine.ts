@@ -13,6 +13,9 @@ import {
 } from "./assignments.ts";
 import { ApprovalBroker, type OwnerAuthenticator } from "./approvals.ts";
 import { validate, type SchemaError, type SchemaName } from "./schemas.ts";
+import { addToDelegation, classify, currentDelegation, decide, FORM_NAMES, offeredToOwner, permissions, recordPermission, workspaceOfAssignment, type PermissionRecord, type Places } from "./delegation.ts";
+import { redact } from "./redact.ts";
+import { assessmentRecord, type RunEvidence } from "./record.ts";
 import { isAgentStep, isTerminal, nextState, type AgentStep, type Event, type State } from "./workflow.ts";
 import type { AgentAdapter, AgentContext, AgentRequest, AgentResponse, Role, RunRecorder } from "./agents.ts";
 import {
@@ -74,6 +77,8 @@ const STOPPED_RUN = "the run that was stopped has not ended yet: the step can ru
  */
 export interface EngineHooks {
   admit?(request: RunRequest): Admission;
+  /** What a provider's own record holds of an assignment's runs, for the assessing Architect. */
+  evidence?(projectId: string, assignmentId: string): RunEvidence[];
   runPrepared?(info: RunInfo): void;
   /** Whether a provider's own record says this run completed: asked about a run that an earlier process left unfinished. */
   finished?(runId: string): boolean;
@@ -144,7 +149,7 @@ interface FindingRow { candidate_id: string; run_id: string; finding_id: string;
 interface SessionRow { id: string; role: Role; agent_id: string; adapter: string; status: string; created_at: string }
 interface RunRow {
   id: string; project_id: string; assignment_id: string; session_id: string; step: State; attempt: number; cycle: number; status: string;
-  turns: number | null; error: string | null; output_json: string | null; started_at: string; ended_at: string | null;
+  turns: number | null; error: string | null; output_json: string | null; input_json: string | null; started_at: string; ended_at: string | null;
 }
 /** The answer a refused run gave, as its record keeps it. Null when the record holds none. */
 function refusedAnswer(r: RunRow): AgentResponse | null {
@@ -159,8 +164,34 @@ interface Prepared extends RunIdentity { baseSeq: number; req: AgentRequest; ada
 
 const ROLE_OF: Record<AgentStep, Role> = {
   ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer",
-  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer",
+  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect",
 };
+/** Decisions between runs in one correction cycle; past it, what still waits goes to the owner. */
+const MAX_CONSULTATIONS = 2;
+const DELEGATED = "DELEGATED-";
+/** An assessment run that ended in a question rather than a verdict to act on: not an attempt, so that running it again is always real. */
+const UNVERIFIED_KEY = (runId: string) => `run_unverified:${runId}`;
+/**
+ * Only an unmet result the Architect classed as the work's own fault is corrected by itself. One classed as operational or unclear, or not
+ * classed at all, is neither corrected nor passed: the assignment stops and the owner is told (V-4).
+ */
+type Judged = { result: string; cause?: string };
+const isDefect = (x: Judged | undefined): boolean => x?.result === "unmet" && x.cause === "implementation";
+/** What the owner may still send to the Implementer by their own choice: everything unmet but what was plainly no fault of the work. */
+const ownerMaySend = (x: Judged | undefined): boolean => x?.result === "unmet" && x.cause !== "operational";
+const short = (digest: string): string => digest.slice(7, 19);
+
+/** What a decision run was asked about, or what a continuation after one was given, in words; undefined for every other run. */
+function askedOf(step: string, inputJson: string | null): string[] | undefined {
+  if (step !== "DELEGATION_DECISION" && step !== "CORRECTION") return undefined;
+  let input: unknown;
+  try { input = JSON.parse(inputJson ?? "null"); } catch { return undefined; }
+  if (!isRecord(input)) return undefined;
+  const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.filter(isRecord) : []);
+  const found = step === "DELEGATION_DECISION" ? list(input.requests).map((r) => String(r.command))
+    : list(input.blockingFindings).filter((f) => String(f.id).startsWith(DELEGATED)).map((f) => String(f.description));
+  return found.length > 0 ? found : undefined;
+}
 
 export class Engine {
   readonly registry: ProjectRegistry;
@@ -180,6 +211,12 @@ export class Engine {
   #hooks: EngineHooks;
   /** The run whose refused answer is being judged again, while that is done: its end time is not written anew. */
   #rejudging: string | null = null;
+
+  /**
+   * The Implementer's provider as it is now, for judging what a delegation still covers (delegation.ts): set where providers are.
+   * Without it, or with null, no decision can be applied and what waited goes to the owner.
+   */
+  delegationContext?: (projectId: string) => { configuration: string; folderFixed: boolean; places: Places } | null;
 
   constructor(opts: { db: Db; agents: AgentAdapter[]; authenticator: OwnerAuthenticator; now?: () => string; hooks?: EngineHooks }) {
     this.#db = opts.db;
@@ -806,7 +843,7 @@ export class Engine {
         timeLimitMs: this.#getMeta<{ ms: number }>(RUN_LIMIT_KEY(r.id))?.ms ?? null,
         stop: this.#getMeta<RunStop>(STOP_KEY(r.id)),
         id: r.id, sessionId: r.session_id, step: r.step, attempt: r.attempt, cycle: r.cycle, status: r.status, turns: r.turns, error: r.error,
-        output: r.output_json ? (JSON.parse(r.output_json) as unknown) : null, startedAt: r.started_at, endedAt: r.ended_at })),
+        output: r.output_json ? (JSON.parse(r.output_json) as unknown) : null, asked: askedOf(r.step, r.input_json), startedAt: r.started_at, endedAt: r.ended_at })),
       candidates: all<CandidateRow>("SELECT * FROM candidates WHERE project_id=? AND assignment_id=? ORDER BY ordinal").map((c) => ({ id: c.id, ordinal: c.ordinal, digest: c.digest, runId: c.run_id, createdAt: c.created_at })),
       findings: all<FindingRow>("SELECT * FROM findings WHERE project_id=? AND assignment_id=? ORDER BY seq").map((f) => ({ candidateId: f.candidate_id, findingId: f.finding_id, runId: f.run_id, severity: f.severity, requirementIds: JSON.parse(f.requirement_ids_json) as string[], description: f.description })),
       requests: this.approvals.listRequests(projectId, id),
@@ -885,8 +922,8 @@ export class Engine {
 
   /** A discarded run takes no attempt, nor does one a clean stop of NEXUS cut off, nor one marked as not attempted. */
   #attempts(a: Assignment, step: State): number {
-    return getRow<{ c: number }>(this.#db, "SELECT count(*) c FROM agent_runs WHERE project_id=? AND assignment_id=? AND step=? AND cycle=? AND rowid>? AND status<>'discarded' AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?||agent_runs.id, ?||agent_runs.id))",
-      a.projectId, a.id, step, a.correctionCycle, this.#revisedAfter(a.projectId, a.id), STOPPED_KEY(""), UNATTEMPTED_KEY(""))?.c ?? 0;
+    return getRow<{ c: number }>(this.#db, "SELECT count(*) c FROM agent_runs WHERE project_id=? AND assignment_id=? AND step=? AND cycle=? AND rowid>? AND status<>'discarded' AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?||agent_runs.id, ?||agent_runs.id, ?||agent_runs.id))",
+      a.projectId, a.id, step, a.correctionCycle, this.#revisedAfter(a.projectId, a.id), STOPPED_KEY(""), UNATTEMPTED_KEY(""), UNVERIFIED_KEY(""))?.c ?? 0;
   }
 
   #owner(credential: unknown, action: string, projectId?: string, assignmentId?: string): Actor {
@@ -1004,7 +1041,7 @@ export class Engine {
       const cancel = new AbortController();
       const own = stepTime(this.#db, project, role);
       const time: RunTime = maxMs !== undefined && maxMs < own.ms ? { ...own, ms: maxMs, setBy: "assignment" } : own;
-      const context: AgentContext = { requirements: snapshot.requirements, workspaceRoot: project.workspaceRoot, allowedPaths: a.plan?.workspace.allowedPaths ?? null, signal: cancel.signal, timeLimitMs: time.ms, delivery: this.deliveryRequired(a.projectId, a.id),
+      const context: AgentContext = { requirements: snapshot.requirements, workspaceRoot: project.workspaceRoot, allowedPaths: a.plan?.workspace.allowedPaths ?? null, signal: cancel.signal, timeLimitMs: time.ms, delivery: this.deliveryRequired(a.projectId, a.id), verification: (a.plan?.verification ?? []).map((c) => c.command),
         record: this.#recorder({ runId, sessionId, projectId: a.projectId, assignmentId: a.id, role, step, attempt }, project) };
       const base = { runId, sessionId, projectId: a.projectId, assignmentId: a.id, maxTurns: project.config.maxTurnsPerRun, context };
       const needCandidate = (): { id: string; runId: string; report: ImplementationReport } => {
@@ -1036,12 +1073,26 @@ export class Engine {
           req = { ...base, context: { ...context, candidateRunId: c.runId }, role: "reviewer", step, input };
           break;
         }
+        case "DELEGATION_DECISION": {
+          const c = needCandidate();
+          const d = currentDelegation(this.#db, a.projectId, a.id);
+          const requests = this.#waiting(a).map((r) => ({
+            id: `REQ-${short(r.digest)}`, command: r.command, decidable: this.#eligible(a, r),
+            ...(r.script === null ? {} : { script: r.script }), ...(r.why === "" ? {} : { note: r.why }),
+          }));
+          req = { ...base, context: { ...context, candidateRunId: c.runId }, role: "architect", step, input: {
+            schema: "nexus.decision-request/1", assignmentId: a.id, sessionId, candidateId: c.id, requirements: snapshot.requirements, tasks: a.plan?.tasks ?? [],
+            report: c.report,
+            delegated: { forms: (d?.classes ?? []).map((f) => FORM_NAMES[f]), commands: (d?.commands ?? []).map((x) => x.text) }, requests,
+          } };
+          break;
+        }
         case "CORRECTION": {
           const c = needCandidate();
           const rows = allRows<FindingRow>(this.#db, "SELECT * FROM findings WHERE project_id=? AND assignment_id=? AND candidate_id=? AND severity='blocking' ORDER BY seq", a.projectId, a.id, c.id);
           const input: CorrectionRequest = {
-            schema: "nexus.correction-request/1", assignmentId: a.id, sessionId, candidateId: c.id, cycle: a.correctionCycle, maxCycles: a.maxCorrectionCycles,
-            blockingFindings: rows.map((f) => ({ id: f.finding_id, requirementIds: JSON.parse(f.requirement_ids_json) as string[], description: f.description })),
+            schema: "nexus.correction-request/1", assignmentId: a.id, sessionId, candidateId: c.id, cycle: Math.max(1, a.correctionCycle), maxCycles: Math.max(1, a.correctionCycle, a.maxCorrectionCycles),
+            blockingFindings: rows.map((f) => ({ id: f.finding_id, requirementIds: JSON.parse(f.requirement_ids_json) as string[], description: redact(f.description) })),
           };
           built("correctionRequest", input);
           req = { ...base, role: "implementer", step, input };
@@ -1049,7 +1100,8 @@ export class Engine {
         }
         case "ARCHITECT_ASSESSMENT": {
           const c = needCandidate();
-          req = { ...base, context: { ...context, candidateRunId: c.runId }, role: "architect", step, input: { schema: "nexus.assessment-request/1", assignmentId: a.id, sessionId, candidateId: c.id, report: c.report, requirements: snapshot.requirements } };
+          req = { ...base, context: { ...context, candidateRunId: c.runId }, role: "architect", step, input: { schema: "nexus.assessment-request/1", assignmentId: a.id, sessionId, candidateId: c.id, report: c.report, requirements: snapshot.requirements, ...this.#reviewRecord(a, c),
+            record: assessmentRecord(this.#db, a, { candidateId: c.id, since: this.#revisedAfter(a.projectId, a.id), evidence: this.#hooks.evidence?.(a.projectId, a.id) ?? [] }) } };
           break;
         }
       }
@@ -1068,6 +1120,33 @@ export class Engine {
       const baseSeq = this.#lastSeq(a.projectId, a.id);
       return { baseSeq, runId, sessionId, projectId: a.projectId, assignmentId: a.id, role, step, attempt, req, adapter, cancel, time };
     });
+  }
+
+  /**
+   * What the assessing Architect is told of the review (NXR-3): the verdict and findings on exactly this candidate, and the findings
+   * this candidate answers, which are those of the one before it. Nothing older is given, so that nothing stale is taken for current.
+   */
+  #reviewRecord(a: Assignment, c: { id: string; report: ImplementationReport }): { review: unknown; corrections: unknown[] } {
+    const found = (candidateId: string): FindingRow[] => allRows<FindingRow>(this.#db, "SELECT * FROM findings WHERE project_id=? AND assignment_id=? AND candidate_id=? ORDER BY seq", a.projectId, a.id, candidateId);
+    const requirements = (f: FindingRow) => JSON.parse(f.requirement_ids_json) as string[];
+    // What one agent wrote goes to the next without any credential it quoted.
+    const shown = (f: FindingRow) => ({ id: f.finding_id, severity: f.severity, requirementIds: requirements(f), description: redact(f.description) });
+    const reviews = allRows<{ id: string; output_json: string | null }>(this.#db, "SELECT id, output_json FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='INDEPENDENT_REVIEW' AND status='completed' ORDER BY rowid DESC", a.projectId, a.id);
+    let review: unknown = null;
+    for (const r of reviews) {
+      const o = JSON.parse(r.output_json ?? "null") as { candidateId?: string; verdict?: string; findings?: Array<{ id: string; evidence: unknown }> } | null;
+      if (o?.candidateId !== c.id) continue;
+      const evidence = new Map((o.findings ?? []).map((f) => [f.id, f.evidence]));
+      review = { candidateId: c.id, verdict: o.verdict, findings: found(c.id).filter((f) => f.run_id === r.id).map((f) => ({ ...shown(f), evidence: (evidence.get(f.finding_id) as Evidence[] | undefined)?.map((e) => ({ ...e, ref: redact(e.ref) })) })) };
+      break;
+    }
+    const before = getRow<{ id: string }>(this.#db, "SELECT id FROM candidates WHERE project_id=? AND assignment_id=? AND ordinal = (SELECT ordinal FROM candidates WHERE project_id=? AND id=?) - 1", a.projectId, a.id, a.projectId, c.id);
+    const earlier = before ? found(before.id).filter((f) => f.severity === "blocking") : [];
+    const corrections = (c.report.findingResponses ?? []).flatMap((answer) => {
+      const f = earlier.find((x) => x.finding_id === answer.findingId);
+      return f ? [{ findingId: f.finding_id, raisedOn: before!.id, requirementIds: requirements(f), description: redact(f.description), response: answer.response, rationale: redact(answer.rationale) }] : [];
+    });
+    return { review, corrections };
   }
 
   async #invoke(p: Prepared, project: Project): Promise<Outcome> {
@@ -1197,7 +1276,7 @@ export class Engine {
   #blockOrFail(a: Assignment, project: Project, p: RunIdentity, event: "AGENT_BLOCKED" | "OUTPUT_INVALID", reason: string): Assignment {
     if (p.attempt >= project.config.maxStepAttempts) return this.#terminate(a, `${reason}; step attempt bound reached`);
     const blocked = applyTransition(this.#db, this.#now, { projectId: a.projectId, assignmentId: a.id, event, actor: ENGINE, blockReason: reason });
-    this.#retryRequest(a, p, `Retry ${p.step}? ${this.#chargedNote(p.runId)}${reason}`);
+    this.#retryRequest(a, p, `Retry ${p.step}? ${project.config.maxStepAttempts - p.attempt} attempt(s) left. ${this.#chargedNote(p.runId)}${reason}`);
     return blocked;
   }
 
@@ -1208,40 +1287,173 @@ export class Engine {
     });
   }
 
-  /**
-   * Wrong delivery instructions go back to the Implementer through the ordinary correction: the Architect's reasons are its blocking
-   * findings (and so is every requirement found unmet with them), the same limit holds, and review and assessment follow.
-   */
-  #deliveryRejected(a: Assignment, p: RunIdentity, o: VerificationResult, all: string[]): Accepted {
-    const said = (evidence: Array<{ ref: string }>) => evidence.map((x) => x.ref).join("; ") || "no reason was given";
-    const why = said(o.delivery!.evidence);
-    const findings = [
-      { id: DELIVERY_FINDING, requirementIds: all, description: `The Architect rejected the delivery instructions: ${why}`, evidence: o.delivery!.evidence },
-      ...o.results.filter((r) => r.result === "unmet").map((r) => ({ id: `VERIFY-${r.requirementId}`.slice(0, 96), requirementIds: [r.requirementId], description: `The Architect found requirement ${r.requirementId} unmet: ${said(r.evidence)}`, evidence: r.evidence })),
+  /** The Architect's reasons as blocking findings: the delivery instructions where they are wrong, and each requirement found unmet. */
+  #assessmentFindings(o: VerificationResult, all: string[], takes: (x: Judged | undefined) => boolean) {
+    // Everything cited goes with the finding: nothing is shortened on the way to the Implementer (NXR-4).
+    const said = (evidence: Evidence[]) => evidence.map((x) => x.ref).join("; ") || "no reason was given";
+    const also = o.ownerDecision ? ` The Architect also asked the owner to decide: ${o.ownerDecision}` : "";
+    return [
+      ...(o.delivery && takes(o.delivery) ? [{ id: DELIVERY_FINDING, requirementIds: all, description: `The Architect rejected the delivery instructions: ${said(o.delivery.evidence)}${also}`, evidence: o.delivery.evidence }] : []),
+      ...o.results.filter(takes).map((r) => ({ id: `VERIFY-${r.requirementId}`.slice(0, 96), requirementIds: [r.requirementId], description: `The Architect found requirement ${r.requirementId} unmet: ${said(r.evidence)}${also}`, evidence: r.evidence })),
     ].slice(0, 200);
+  }
+
+  #recordFindings(a: { projectId: string; id: string }, runId: string, candidateId: string, findings: Array<{ id: string; requirementIds: string[]; description: string; evidence: Evidence[] }>): void {
+    for (const f of findings) {
+      this.#db.prepare("INSERT INTO findings(project_id,assignment_id,candidate_id,run_id,finding_id,severity,requirement_ids_json,description,evidence_json,created_at) VALUES(?,?,?,?,?,'blocking',?,?,?,?)")
+        .run(a.projectId, a.id, candidateId, runId, f.id, JSON.stringify(f.requirementIds), f.description, JSON.stringify(f.evidence), this.#now());
+    }
+  }
+
+  /**
+   * A failed assessment goes back to the Implementer through the ordinary correction (NXR-5): the Architect's reasons are its blocking
+   * findings, the same limit holds, and review and assessment follow. What the Architect says the owner must decide does not come here.
+   */
+  #assessmentCorrected(a: Assignment, p: RunIdentity, o: VerificationResult, all: string[], why: string): Accepted {
+    const findings = this.#assessmentFindings(o, all, isDefect);
+    // Where the instructions are wrong, what the Architect said of them is part of what the owner is told.
+    if (isDefect(o.delivery)) why = `${why}: ${o.delivery!.evidence.map((x) => x.ref).join("; ")}`;
     const limitHit = a.correctionCycle >= a.maxCorrectionCycles;
     return {
-      ok: true, event: limitHit ? "CORRECTION_LIMIT_REACHED" : "DELIVERY_REJECTED",
-      blockReason: limitHit ? `correction limit reached (${a.maxCorrectionCycles} cycle(s)); the Architect rejected the delivery instructions: ${why}`.slice(0, 500) : undefined,
-      commit: () => {
-        for (const f of findings) {
-          this.#db.prepare("INSERT INTO findings(project_id,assignment_id,candidate_id,run_id,finding_id,severity,requirement_ids_json,description,evidence_json,created_at) VALUES(?,?,?,?,?,'blocking',?,?,?,?)")
-            .run(a.projectId, a.id, o.candidateId, p.runId, f.id, JSON.stringify(f.requirementIds), f.description.slice(0, 2000), JSON.stringify(f.evidence), this.#now());
-        }
-      },
+      ok: true, event: limitHit ? "CORRECTION_LIMIT_REACHED" : isDefect(o.delivery) ? "DELIVERY_REJECTED" : "ASSESSMENT_CORRECTION",
+      blockReason: limitHit ? `correction limit reached (${a.maxCorrectionCycles} cycle(s)); architect assessment found ${why}`.slice(0, 500) : undefined,
+      commit: () => this.#recordFindings(a, p.runId, o.candidateId, findings),
       afterCommit: limitHit ? () => {
         this.approvals.createRequest({
           projectId: a.projectId, assignmentId: a.id, kind: "INTERVENTION", requestedDecision: "extend_correction_limit",
-          summary: `Correction limit (${a.maxCorrectionCycles}) reached. Allow one more correction cycle? The Architect rejected the delivery instructions: ${why}`.slice(0, 500), evidence: [{ kind: "log", ref: `run:${p.runId}` }],
+          summary: (o.ownerDecision
+            ? `The Architect says this needs you: ${o.ownerDecision} The correction limit (${a.maxCorrectionCycles}) is reached: allow one more correction cycle? Found ${why}`
+            : `Correction limit (${a.maxCorrectionCycles}) reached. Allow one more correction cycle? Architect assessment found ${why}`).slice(0, 500), evidence: [{ kind: "log", ref: `run:${p.runId}` }],
         });
       } : undefined,
     };
   }
 
-  /** Whether all that is to be corrected is the delivery instructions, as the Architect found them. */
-  #correctsDeliveryOnly(a: Assignment): boolean {
+  /** The failed assessment a blocked assignment stands on, if it stands on one and a correction cycle is left. */
+  #blockedOnAssessment(a: Assignment): { runId: string; output: VerificationResult } | null {
+    if (a.state !== "BLOCKED" || a.retryState !== "ARCHITECT_ASSESSMENT" || a.correctionCycle >= a.maxCorrectionCycles) return null;
+    const run = getRow<{ id: string; status: string; output_json: string | null }>(this.#db, "SELECT id, status, output_json FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='ARCHITECT_ASSESSMENT' ORDER BY rowid DESC LIMIT 1", a.projectId, a.id);
+    if (run?.status !== "completed" || run.output_json === null) return null;
+    const output = JSON.parse(run.output_json) as VerificationResult;
+    return output.overall === "fail" && output.candidateId === a.currentCandidateId && this.#assessmentFindings(output, [], ownerMaySend).length > 0 ? { runId: run.id, output } : null;
+  }
+
+  correctable(projectId: string, assignmentId: string): boolean {
+    return this.haltInfo() === null && this.#blockedOnAssessment(this.#require(projectId, assignmentId)) !== null;
+  }
+
+  /** The owner sends the findings of a blocked assessment to the Implementer, instead of running the same assessment again. */
+  correctFromAssessment(credential: unknown, projectId: string, assignmentId: string): Assignment {
+    return this.approvals.ownerChoice(credential, { phase: "assessment findings sent to correction", projectId, assignmentId, claimed: {}, stepUp: null }, (owner) => {
+      if (this.haltInfo()) throw new NexusError("HALTED", "execution is halted");
+      const a = this.#require(projectId, assignmentId);
+      const held = this.#blockedOnAssessment(a);
+      const snapshot = this.registry.getSnapshot(projectId, a.snapshotId);
+      if (!held || !snapshot) throw new NexusError("NOTHING_TO_CORRECT", "there is no failed assessment here that a correction can answer");
+      const open = this.approvals.openRequest(projectId, assignmentId);
+      if (open) this.approvals.supersede(open.id);
+      this.#recordFindings(a, held.runId, held.output.candidateId, this.#assessmentFindings(held.output, snapshot.requirements.map((q) => q.id), ownerMaySend));
+      applyTransition(this.#db, this.#now, { projectId, assignmentId, event: "ASSESSMENT_SENT_TO_CORRECTION", actor: { kind: "owner", id: owner.id, assurance: owner.assurance as "synthetic" }, reason: `run ${held.runId}` });
+      return this.#require(projectId, assignmentId);
+    });
+  }
+
+  /** Whether nothing that is to be corrected asks for a file to change: the delivery instructions alone, or a permission that came. */
+  #needsNoChange(a: Assignment): boolean {
     const open = allRows<{ finding_id: string; step: string }>(this.#db, "SELECT f.finding_id, r.step FROM findings f JOIN agent_runs r ON r.id=f.run_id WHERE f.project_id=? AND f.assignment_id=? AND f.candidate_id=? AND f.severity='blocking'", a.projectId, a.id, a.currentCandidateId ?? "");
-    return open.length > 0 && open.every((f) => f.step === "ARCHITECT_ASSESSMENT" && f.finding_id === DELIVERY_FINDING);
+    return open.length > 0 && open.every((f) => (f.step === "ARCHITECT_ASSESSMENT" && f.finding_id === DELIVERY_FINDING) || (f.step !== "INDEPENDENT_REVIEW" && f.finding_id.startsWith(DELEGATED)));
+  }
+
+  /** What the run that made the current candidate left waiting, each command once. */
+  #waiting(a: Assignment): PermissionRecord[] {
+    const made = getRow<{ run_id: string }>(this.#db, "SELECT run_id FROM candidates WHERE project_id=? AND id=?", a.projectId, a.currentCandidateId ?? "");
+    return [...new Map(permissions(this.#db, a.projectId, a.id).filter((r) => r.disposition === "WAITING" && r.runId === made?.run_id).map((r) => [r.digest, r])).values()];
+  }
+
+  /** What a decision on the current candidate left for the owner, not yet put to them. */
+  #pending(a: Assignment): PermissionRecord[] {
+    return permissions(this.#db, a.projectId, a.id).filter((r) => r.disposition === "ESCALATED" && r.escalation === undefined && r.candidate === a.currentCandidateId);
+  }
+
+  /**
+   * Whether the Architect may still allow this request, judged now: the envelope it was asked under still holds, for the provider as
+   * it is, and the command, its script and its folder are what they were.
+   */
+  #eligible(a: Assignment, r: PermissionRecord): boolean {
+    const context = this.delegationContext?.(a.projectId);
+    if (!context || r.masked || r.scope !== "architect" || digestOf(r.command) !== r.digest) return false;
+    if (currentDelegation(this.#db, a.projectId, a.id, context.configuration)?.id !== r.envelope) return false;
+    const now = decide(this.#db, { projectId: a.projectId, assignmentId: a.id, ...context, tool: r.tool, input: { command: r.command } });
+    return now.kind === "judge" && now.scriptDigest === r.scriptDigest;
+  }
+
+  /** Whether the Architect may be asked what to do instead: a command of this envelope that can be shown to it whole. */
+  #advisable(a: Assignment, r: PermissionRecord): boolean {
+    const context = this.delegationContext?.(a.projectId);
+    return context !== null && context !== undefined && r.tool === "Bash" && !r.masked && digestOf(r.command) === r.digest && currentDelegation(this.#db, a.projectId, a.id, context.configuration)?.id === r.envelope;
+  }
+
+  #consultations(a: Assignment): number {
+    return getRow<{ c: number }>(this.#db, "SELECT count(*) c FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='DELEGATION_DECISION' AND status='completed' AND cycle=?", a.projectId, a.id, a.correctionCycle)?.c ?? 0;
+  }
+
+  #delegatedFindings(allowed: PermissionRecord[], requirementIds: string[]) {
+    return allowed.map((r) => ({
+      id: `${DELEGATED}${short(r.digest)}`, requirementIds, evidence: [] as Evidence[],
+      description: `The command \`${r.command}\` was not run because it waited for a decision. It is now allowed, exactly as written: run it, finish what waited for it, and answer this finding.`,
+    }));
+  }
+
+  /**
+   * What only the owner may allow is put to them, each command with why. Approving the request goes on without them, and what was
+   * gone on without is refused from then on: it is not judged or offered again.
+   */
+  #escalate(a: Assignment, runId: string, records: PermissionRecord[]): void {
+    const listed = [...new Map(records.map((r) => [r.digest, r])).values()].map((r) => `${r.command} (${r.scope === "provider" ? "refused by the provider's program, which NEXUS cannot override" : r.why || "not delegated"})`).join("; ");
+    const request = this.approvals.createRequest({
+      projectId: a.projectId, assignmentId: a.id, kind: "INTERVENTION", requestedDecision: "retry_step",
+      summary: `Permission needed: ${listed}. Approve to go on to the review without it, or allow it.`.slice(0, 500), evidence: [{ kind: "log", ref: `run:${runId}` }],
+    });
+    for (const r of records) recordPermission(this.#db, a.projectId, a.id, { ...r, disposition: "ESCALATED", escalation: request.id });
+    // What the Architect refused under this envelope is offered with it: the owner may see it otherwise.
+    const envelope = currentDelegation(this.#db, a.projectId, a.id)?.id;
+    if (envelope === undefined) return;
+    for (const r of permissions(this.#db, a.projectId, a.id)) if (r.disposition === "ARCHITECT_REFUSED" && r.escalation === undefined && r.envelope === envelope) recordPermission(this.#db, a.projectId, a.id, { ...r, escalation: request.id });
+    addToDelegation(this.#db, a.projectId, a.id, { declined: records.map((r) => r.digest) });
+  }
+
+  /** The commands the owner can allow here: those of the question now open that NEXUS can show whole. */
+  escalatedCommands(projectId: string, assignmentId: string): PermissionRecord[] {
+    this.#require(projectId, assignmentId);
+    return offeredToOwner(this.#db, projectId, assignmentId);
+  }
+
+  /** The owner allows the commands they picked from what was put to them, and the Implementer continues with them. */
+  allowEscalated(credential: unknown, projectId: string, assignmentId: string, digests: unknown): Assignment {
+    return this.approvals.ownerChoice(credential, { phase: "escalated permissions allowed", projectId, assignmentId, claimed: { digests }, stepUp: "delegation.grant" }, (owner) => {
+      if (this.haltInfo()) throw new NexusError("HALTED", "execution is halted");
+      const offered = this.escalatedCommands(projectId, assignmentId);
+      const a = this.#require(projectId, assignmentId);
+      const snapshot = this.registry.getSnapshot(projectId, a.snapshotId);
+      const run = getRow<{ id: string }>(this.#db, "SELECT id FROM agent_runs WHERE project_id=? AND assignment_id=? ORDER BY rowid DESC LIMIT 1", projectId, assignmentId);
+      const context = this.delegationContext?.(projectId);
+      if (offered.length === 0 || !snapshot || !run || !a.currentCandidateId || !context || !currentDelegation(this.#db, projectId, assignmentId, context.configuration)) {
+        throw new NexusError("NOTHING_TO_ALLOW", "nothing here can be allowed: the delegation no longer holds, or the command could not be shown whole");
+      }
+      const picked = new Set(Array.isArray(digests) ? digests : []);
+      const allowed = offered.filter((r) => picked.has(r.digest));
+      if (allowed.length === 0 || allowed.length !== picked.size) throw new NexusError("INVALID_INPUT", "choose which of the offered commands to allow");
+      const ws = workspaceOfAssignment(this.#db, a);
+      const moved = allowed.find((r) => { const c = classify(r.command, ws); return (c.form !== null ? c.script?.digest ?? null : null) !== r.scriptDigest; });
+      if (moved) throw new NexusError("NOTHING_TO_ALLOW", `the script of \`${moved.command}\` has changed since it was asked: allow nothing on the old text`);
+      const open = this.approvals.openRequest(projectId, assignmentId);
+      if (open) this.approvals.supersede(open.id);
+      addToDelegation(this.#db, projectId, assignmentId, { grants: allowed.map((r) => ({ digest: r.digest, by: "owner" as const, scriptDigest: r.scriptDigest, at: this.#now() })) });
+      for (const r of allowed) recordPermission(this.#db, projectId, assignmentId, { ...r, disposition: "ALLOWED", why: "allowed by you" });
+      this.#recordFindings(a, run.id, a.currentCandidateId, this.#delegatedFindings(allowed, snapshot.requirements.map((q) => q.id)));
+      applyTransition(this.#db, this.#now, { projectId, assignmentId, event: "DECISIONS_OWNER_GRANTED", actor: { kind: "owner", id: owner.id, assurance: owner.assurance as "synthetic" } });
+      return this.#require(projectId, assignmentId);
+    });
   }
 
   /** Validates and semantically checks one step's output. Nothing is written until commit() is called. */
@@ -1330,15 +1542,29 @@ export class Engine {
           if (JSON.stringify(answered) !== JSON.stringify(blocking)) return rejected("FINDINGS_UNANSWERED", "findingResponses", `a response is required for exactly the blocking findings: ${blocking.join(", ")}`);
         }
         // Instructions are part of the report, so correcting them alone changes no file. Any other correction does.
-        if (o.changes.length === 0 && !this.#correctsDeliveryOnly(a)) return rejected("NO_CHANGES", "changes", "the report names no changed file");
+        if (o.changes.length === 0 && !this.#needsNoChange(a)) return rejected("NO_CHANGES", "changes", "the report names no changed file");
+        // Requests of this run that wait, and what an earlier decision left for the owner. The Architect is called only where it has something it may allow.
+        const delegated = currentDelegation(this.#db, a.projectId, a.id) !== null;
+        const waiting = delegated ? permissions(this.#db, a.projectId, a.id).filter((r) => r.disposition === "WAITING" && r.runId === p.runId) : [];
+        const pending = delegated ? this.#pending(a) : [];
+        const spent = waiting.length > 0 && this.#consultations(a) >= MAX_CONSULTATIONS;
+        // A refusal is the Architect's to look at too: there may be a way on within what was delegated, and the owner is not the one to say so.
+        const ask = !spent && waiting.some((r) => this.#eligible(a, r) || this.#advisable(a, r));
+        // What the provider refused is nothing the owner could allow: where the Architect is not asked, it just stays refused.
+        const owners = waiting.filter((r) => r.scope !== "provider");
+        const escalate = !ask && owners.length + pending.length > 0;
         return {
-          ok: true, event: p.step === "IMPLEMENTATION" ? "IMPLEMENTATION_COMPLETED" : "CORRECTION_COMPLETED",
+          ok: true, event: escalate ? "DECISIONS_ESCALATED" : ask ? "DECISIONS_REQUESTED" : p.step === "IMPLEMENTATION" ? "IMPLEMENTATION_COMPLETED" : "CORRECTION_COMPLETED",
+          blockReason: escalate ? (spent ? "permissions still wait after the decisions one correction cycle may have" : "a permission needs your decision") : undefined,
+          afterCommit: escalate ? () => this.#escalate(a, p.runId, [...pending, ...owners.map((r) => (spent ? { ...r, why: "no more decisions between runs in this cycle" } : r))]) : undefined,
           commit: () => {
             const ordinal = (getRow<{ c: number }>(this.#db, "SELECT count(*) c FROM candidates WHERE project_id=? AND assignment_id=?", a.projectId, a.id)?.c ?? 0) + 1;
             const cid = `${a.id}:c${ordinal}`;
             this.#db.prepare("INSERT INTO candidates(id,project_id,assignment_id,ordinal,run_id,report_json,digest,created_at) VALUES(?,?,?,?,?,?,?,?)")
               .run(cid, a.projectId, a.id, ordinal, p.runId, JSON.stringify(o), digestOf(o), this.#now());
             patchAssignment(this.#db, this.#now, a.projectId, a.id, { currentCandidateId: cid });
+            if (!ask) for (const r of waiting.filter((x) => x.scope === "provider")) recordPermission(this.#db, a.projectId, a.id, { ...r, disposition: "REFUSED" });
+            if (ask) for (const r of pending) recordPermission(this.#db, a.projectId, a.id, { ...r, candidate: cid });
           },
         };
       }
@@ -1376,6 +1602,53 @@ export class Engine {
           } : undefined,
         };
       }
+      case "DELEGATION_DECISION": {
+        const parsed = parse("decisionResult");
+        if ("fail" in parsed) return parsed.fail;
+        const o = parsed.doc;
+        const bad = binding(o);
+        if (bad) return bad;
+        if (o.candidateId !== a.currentCandidateId) return rejected("BINDING", "candidateId", "the decision is not about the current candidate");
+        const waiting = this.#waiting(a);
+        const asked = waiting.map((r) => `REQ-${short(r.digest)}`).sort();
+        if (JSON.stringify(o.decisions.map((x) => x.requestId).sort()) !== JSON.stringify(asked)) return rejected("BINDING", "decisions", "a decision is required for exactly the requests that wait");
+        // NEXUS has the last word, on the envelope and the command as they are now, not as they were when asked.
+        const ruled = waiting.map((r) => {
+          const said = o.decisions.find((x) => x.requestId === `REQ-${short(r.digest)}`)!;
+          const beyond = said.decision === "allow" && !this.#eligible(a, r);
+          // The provider's own refusal is not the Architect's to lift, nor the owner's here.
+          const lifted = said.decision === "allow" && r.scope === "provider";
+          const disposition = !lifted && (beyond || said.decision === "escalate") ? "ESCALATED" as const : said.decision === "allow" && !lifted ? "ARCHITECT_ALLOWED" as const : "ARCHITECT_REFUSED" as const;
+          return { ...r, disposition, why: `${beyond ? "beyond what the Architect may allow now: " : ""}${said.reason}`.slice(0, 500), instead: disposition === "ARCHITECT_REFUSED" ? said.instruction : undefined };
+        });
+        const allowed = ruled.filter((r) => r.disposition === "ARCHITECT_ALLOWED");
+        // A refusal that comes with another way goes back to the Implementer like an allowance does: the owner carries nothing between them.
+        const instructed = ruled.filter((r) => r.instead !== undefined);
+        const goesOn = allowed.length > 0 || instructed.length > 0;
+        // What can be carried out is carried out first; what is left for the owner is put to them after that run.
+        const owners = !goesOn && (this.#pending(a).length > 0 || ruled.some((r) => r.disposition === "ESCALATED"));
+        return {
+          ok: true, event: goesOn ? "DECISIONS_GRANTED" : owners ? "DECISIONS_ESCALATED" : "DECISIONS_CLOSED",
+          blockReason: owners ? "a permission needs your decision" : undefined,
+          commit: () => {
+            // One decision answers every time the command was asked in that run.
+            const made = waiting[0]?.runId;
+            for (const each of permissions(this.#db, a.projectId, a.id)) {
+              const r = each.disposition === "WAITING" && each.runId === made ? ruled.find((x) => x.digest === each.digest) : undefined;
+              if (r) recordPermission(this.#db, a.projectId, a.id, { ...each, disposition: r.disposition, why: r.why, candidate: o.candidateId });
+            }
+            if (currentDelegation(this.#db, a.projectId, a.id)) addToDelegation(this.#db, a.projectId, a.id, {
+              grants: allowed.map((r) => ({ digest: r.digest, by: "architect" as const, scriptDigest: r.scriptDigest, at: this.#now() })),
+              declined: ruled.filter((r) => r.disposition === "ARCHITECT_REFUSED").map((r) => r.digest),
+            });
+            this.#recordFindings(a, p.runId, o.candidateId, [...this.#delegatedFindings(allowed, [...reqIds]), ...instructed.map((r) => ({
+              id: `${DELEGATED}${short(r.digest)}`, requirementIds: [...reqIds], evidence: [] as Evidence[],
+              description: `The command \`${r.command}\` is refused and was not run. Do not run it. The Architect's instruction instead: ${r.instead} The instruction gives no permission: every step is checked like every other request. Say in your answer to this finding what you did and what could not be done.`,
+            }))]);
+          },
+          afterCommit: owners ? () => this.#escalate(a, p.runId, this.#pending(a)) : undefined,
+        };
+      }
       case "ARCHITECT_ASSESSMENT": {
         const parsed = parse("verificationResult");
         if ("fail" in parsed) return parsed.fail;
@@ -1390,12 +1663,24 @@ export class Engine {
         if (ev) return rejected("BOUNDARY_VIOLATION", "results", `evidence file ${ev.ref} is outside the workspace`, "BOUNDARY_VIOLATION");
         if (!o.delivery && this.deliveryRequired(a.projectId, a.id)) return rejected("MISSING_DELIVERY", "delivery", "the assessment does not say whether the delivery instructions are right");
         if (o.overall === "fail") {
-          const unmet = o.results.filter((r) => r.result === "unmet").map((r) => r.requirementId).join(", ");
-          const why = [unmet ? `unmet requirements: ${unmet}` : "", o.delivery?.result === "unmet" ? "the delivery instructions are not right" : ""].filter(Boolean).join("; ");
-          if (o.delivery?.result === "unmet") return this.#deliveryRejected(a, p, o, [...reqIds]);
+          const unmet = o.results.filter(isDefect).map((r) => r.requirementId).join(", ");
+          const why = [unmet ? `unmet requirements: ${unmet}` : "", isDefect(o.delivery) ? "the delivery instructions are not right" : ""].filter(Boolean).join("; ");
+          // Only what was found wrong is corrected. What could not be looked at is not the Implementer's to repair, and uses no cycle.
+          if (why !== "" && (!o.ownerDecision || a.correctionCycle >= a.maxCorrectionCycles)) return this.#assessmentCorrected(a, p, o, [...reqIds], why);
+          // Not verified: what could not be looked at, and what was called unmet without being classed as the work's fault.
+          const open = o.results.filter((r) => r.result !== "met" && !isDefect(r));
+          const unseen = open.map((r) => r.requirementId).join(", ");
+          const unsure = o.delivery && o.delivery.result !== "met" && !isDefect(o.delivery) ? o.delivery : undefined;
+          const said = [...open, ...(unsure ? [unsure] : [])].filter((r) => r.result === "unmet").flatMap((r) => r.evidence.map((x) => x.ref)).join("; ");
+          const asked = o.ownerDecision ? `${why ? `architect assessment found ${why}. ` : ""}The Architect says this needs you: ${o.ownerDecision}`
+            : `the Architect could not verify${unseen ? ` ${unseen}` : unsure ? " the delivery instructions" : " the work"}: ${o.accessProblem ?? (said || "it did not say why")} This is not a fault found in the work, and no correction cycle was used. Put it right first, then run the assessment again.`;
+          // Running it again is offered only while the assignment has a run left for it: an offer that could only end it is not made.
+          const max = this.registry.requireProject(a.projectId).config.maxAgentRuns;
+          const left = max - a.runCount;
           return {
-            ok: true, event: "ASSESSMENT_FAILED", blockReason: `architect assessment found ${why}`, commit: () => {},
-            afterCommit: () => this.#retryRequest(a, p, `Architect assessment found ${why}`),
+            ok: true, event: "ASSESSMENT_FAILED", blockReason: (left > 0 ? asked : `The assignment has used all its ${max} runs, so it cannot be assessed again. ${asked}`).slice(0, 500),
+            commit: () => this.#setMeta(UNVERIFIED_KEY(p.runId), true),
+            afterCommit: left > 0 ? () => this.#retryRequest(a, p, `Retry ARCHITECT_ASSESSMENT? ${left} of the assignment's ${max} runs are left. ${asked}`) : undefined,
           };
         }
         return {

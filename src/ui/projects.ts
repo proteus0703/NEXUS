@@ -68,7 +68,7 @@ export function projectStatus(i: StatusInputs): ProjectStatus {
 
 const STEP_ROLE: Record<string, Role> = {
   ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer",
-  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer",
+  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect",
 };
 
 interface RunTime { project_id: string; assignment_id: string; status: string; started_at: string; ended_at: string | null }

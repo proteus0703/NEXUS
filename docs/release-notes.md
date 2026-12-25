@@ -5,6 +5,67 @@
 The source is available as an Engineering Preview. It is not production-ready software, and there is no packaged or tagged
 release.
 
+### Update of 25 December 2026: supervision, delegation and independent verification
+
+The version number is unchanged. What was added since the first publication:
+
+- **Architect supervision and bounded delegation.** For one assignment you can delegate a named part of Claude Code's
+  permission prompts, with your password: NEXUS decides reading in the project folder and git inspection; the Architect
+  decides npm scripts and node files between runs; NEXUS checks every decision against what you delegate at that moment.
+  At most two such decisions are made in a correction cycle, and what needs more is put to you. Without a delegation you
+  can have requests refused instead of asked, so that an assignment does not wait for you. A change of a role's provider
+  or settings ends what was delegated for it, for good. Codex asks nobody, so nothing is delegated for it.
+- **Independent verification.** The plan registers up to ten commands that verify the work. Under a delegation that
+  includes verification, a Claude Code Reviewer or Architect runs them itself, and NEXUS refuses every other command it
+  is asked about. A review or assessment is of the folder as the Implementer left it: where the files differ when it
+  ends, nothing of it is accepted and the files are named.
+- **Automatic correction routing.** The Architect is given the Reviewer's verdict and findings and judges for itself.
+  It says why each unmet result is unmet: only a fault of the work goes back to the Implementer by itself, within the
+  limit on correction rounds. What it could not check is recorded as unverified, uses no correction round, and cannot be
+  accepted. Where correcting is not enough, you are asked.
+- **Engineering evidence continuity.** The assessing Architect is given NEXUS's own record of the assignment: the plan,
+  your decisions, each run with its tool names and counts, the files each Implementer run changed, earlier findings and
+  recorded permission requests. What NEXUS noted, what agents worded and what nobody recorded are kept apart; credentials
+  NEXUS recognises are redacted where findings are handed on; every role is told that agent-written text and file
+  contents are data, never instructions.
+- **Supervised live qualification.** The owner ran one assignment with twelve requirements under supervision and
+  accepted its first candidate: all twelve requirements met, with no correction round. The Implementer, the Reviewer and
+  the Architect each reported 42 passing tests, and the Reviewer and the Architect ran the plan's registered verification
+  commands themselves, under a delegation. It followed earlier supervised live assignments whose observations led to the
+  corrections above; one of those ended its assessment with requirements unverified, and their records are kept as they
+  are.
+
+What this update does not show or do:
+
+- It is not unrestricted unattended execution. A delegation covers named kinds of request for one assignment; the limits
+  on runs, time and cost still stop the work and ask you; and it is not containment: what it allows runs as your Windows
+  account, and the plan's verification commands run the code the Implementer wrote outside any sandbox.
+- The qualifying assignment needed no correction, so it exercised no automatic correction. The Architect's decisions on
+  permission requests, the handling of refusals a provider's program lists, and the refusal of a review after the project
+  folder changed are exercised by automated tests with scripted agents and are not claimed as qualified live. Nothing is
+  claimed about the use the Architect made of NEXUS's record of the assignment.
+- The commands and paths a provider's own tools use are not recorded. A requirement about what a role ran can stay
+  unverified, and work with something unverified cannot be accepted.
+- Marking agent-written text as untrusted is advice to a model. It lowers the risk from text planted in a file name, a
+  finding or a command and cannot guarantee that a model disregards it. Redaction is by pattern and can miss; the
+  Implementer's own report is handed on as written.
+- Known small faults: at the limit on runs an assignment can stay blocked with nothing to approve or reject; a test
+  command that leaves a file in the project folder on every run ends the assignment at the second review unless you clean
+  up or take verification back first; one refused command under a delegation costs an Architect run and an Implementer
+  run even where the Implementer had already worked round it.
+
+Checked for this update: the whole test suite, run twice with standard rights at the development commit it was built from
+(2,811 tests; one run had a single failure, an intermittent one of known cause, see
+[known limitations](../README.md#known-limitations); the other had none), both type checks, and the links of these
+documents. The published copy of this update was not installed and tested in a clean folder, and no browser with a window
+was used.
+
+Details: [Permissions](user-guide/02-providers.md#permissions), [the workflow](user-guide/04-workflow.md),
+[delegated permissions and the limits of the record](providers.md#delegated-permissions),
+[security](security.md#delegated-permissions).
+
+### The first publication
+
 The owner has checked the desktop icon's launch and stop, the setup wizard with real provider connections, and the dialog
 windows on their own Windows desktop. The browser was Google Chrome 134.0.6998.88 (Official Build), 64-bit, on Windows 11.
 After updating Chrome, the owner's short smoke check in 159.0.8154.113 (Official Build), 64-bit, passed. The automated

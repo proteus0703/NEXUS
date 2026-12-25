@@ -1,5 +1,5 @@
 import type {
-  ArchitectureRequest, AssessmentRequest, CorrectionRequest, ImplementationAssignment, RequirementText, ReviewRequest,
+  ArchitectureRequest, AssessmentRequest, DecisionRequest, CorrectionRequest, ImplementationAssignment, RequirementText, ReviewRequest,
 } from "./documents.ts";
 
 export type Role = "architect" | "implementer" | "reviewer";
@@ -9,6 +9,8 @@ export interface AgentContext {
   requirements: RequirementText[];
   workspaceRoot: string;
   allowedPaths: string[] | null;
+  /** The approved plan's verification commands. */
+  verification?: string[];
   /** For a review or an assessment: the implementer's run that made the candidate being judged. */
   candidateRunId?: string;
   /** Aborted when the run is halted, paused or out of time. Whatever the run started must then stop. */
@@ -42,7 +44,8 @@ export type AgentRequest =
   | (RequestBase & { role: "implementer"; step: "IMPLEMENTATION"; input: ImplementationAssignment })
   | (RequestBase & { role: "reviewer"; step: "INDEPENDENT_REVIEW"; input: ReviewRequest })
   | (RequestBase & { role: "implementer"; step: "CORRECTION"; input: CorrectionRequest })
-  | (RequestBase & { role: "architect"; step: "ARCHITECT_ASSESSMENT"; input: AssessmentRequest });
+  | (RequestBase & { role: "architect"; step: "ARCHITECT_ASSESSMENT"; input: AssessmentRequest })
+  | (RequestBase & { role: "architect"; step: "DELEGATION_DECISION"; input: DecisionRequest });
 
 /**
  * Explicit outcome states: completed, blocked or failed. `output` is untrusted until the engine has validated it;

@@ -56,7 +56,7 @@ const ORDINARY: ReadonlyArray<readonly [TaskKind, RegExp]> = [
 ];
 const USUAL: Record<EffortTask["step"], TaskKind> = {
   ARCHITECTURE_ASSESSMENT: "research", IMPLEMENTATION: "coding", INDEPENDENT_REVIEW: "research",
-  CORRECTION: "debugging", ARCHITECT_ASSESSMENT: "research", CONNECTION_CHECK: "administration",
+  CORRECTION: "debugging", ARCHITECT_ASSESSMENT: "research", DELEGATION_DECISION: "research", CONNECTION_CHECK: "administration",
 };
 /** A longer statement is not judged routine. */
 const ROUTINE_LENGTH = 2_000;

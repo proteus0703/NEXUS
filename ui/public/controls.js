@@ -7,7 +7,7 @@
 /** @typedef {{ shown: boolean, disabled: boolean }} Offer */
 
 /** States in which an agent has, or can be given, work. */
-const RUNNABLE = ["ASSIGNED", "ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"];
+const RUNNABLE = ["ASSIGNED", "ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "DELEGATION_DECISION"];
 
 /**
  * The one assignment-level action worth the owner's next press, or null when there is none.

@@ -41,7 +41,7 @@ test("an export keeps a delivery rejection outstanding through a pending and an 
       if (assessments === 2) return Promise.resolve(blocked);
       return assessments > 2 ? undefined : changed(arch, q, (d) => {
         d.overall = "fail";
-        d.delivery = { result: "unmet", evidence: [{ kind: "note", ref: WRONG }] };
+        d.delivery = { result: "unmet", cause: "implementation", evidence: [{ kind: "note", ref: WRONG }] };
       });
     } },
     impl: { override: (q) => {
@@ -91,8 +91,8 @@ test("a requirement found unmet with wrong instructions is the Architect's findi
   let assessments = 0;
   const r = rig({ arch: { override: (q) => (q.step !== "ARCHITECT_ASSESSMENT" || assessments++ > 0 ? undefined : changed(arch, q, (d) => {
     d.overall = "fail";
-    d.delivery = { result: "unmet", evidence: [{ kind: "note", ref: WRONG }] };
-    Object.assign((d.results as Array<Record<string, unknown>>)[0]!, { result: "unmet", evidence: [{ kind: "note", ref: UNTRIMMED }] });
+    d.delivery = { result: "unmet", cause: "implementation", evidence: [{ kind: "note", ref: WRONG }] };
+    Object.assign((d.results as Array<Record<string, unknown>>)[0]!, { result: "unmet", cause: "implementation", evidence: [{ kind: "note", ref: UNTRIMMED }] });
   })) } });
   const id = r.create().id;
   r.engine.start(r.projectId, id);

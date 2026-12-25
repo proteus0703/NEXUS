@@ -8,6 +8,7 @@ import { getAssignment, listAssignments, STOP_ONLY_ID } from "../assignments.ts"
 import { DELIVERY_FINDING } from "../engine.ts";
 import { allRows, getRow, type Db } from "../db.ts";
 import { digestOf } from "../digest.ts";
+import { projectPermissions } from "../delegation.ts";
 import { NexusError } from "../errors.ts";
 import { ProjectRegistry, type Project } from "../registry.ts";
 import { isAssignmentRequirement } from "../requirements.ts";
@@ -143,6 +144,7 @@ const byTime = <T>(list: T[], time: (row: T) => string): T[] => [...list].sort((
 function* tables(db: Db, projectId: string, one: string | undefined) {
   const of = <T>(sql: string, order: string, column = "assignment_id"): Steps<Grouped<T>> => byAssignment<T>(db, sql, one, column, order, projectId);
   return {
+    permissions: projectPermissions(db, projectId),
     runs: yield* of<RunRow>(`SELECT r.assignment_id, r.id, r.step, r.attempt, r.cycle, r.status, r.turns, r.error, r.input_json, r.output_json, r.started_at, r.ended_at,
       s.role, s.agent_id, s.adapter FROM agent_runs r CROSS JOIN agent_sessions s ON s.id = r.session_id AND s.project_id = r.project_id
       WHERE r.project_id=?`, "r.rowid", "r.assignment_id"),
@@ -220,6 +222,7 @@ function assignmentRecord(db: Db, all: ReturnType<typeof tables> extends Steps<i
       runId: r.id, simulated: r.adapter === "simulated", at: iso(r.ended_at), candidateId: str(r.output.candidateId), overall: str(r.output.overall),
       results: records(r.output.results).map((x) => ({ requirementId: str(x.requirementId) ?? "", result: str(x.result) ?? "", evidence: evidenceRefs(x.evidence) })),
       delivery: d ? { result: str(d.result) ?? "", evidence, rejectionReasons: d.result === "unmet" ? evidence.map((e) => e.ref) : [] } : null,
+      ownerDecision: str(r.output.ownerDecision),
     };
   });
 
@@ -267,6 +270,7 @@ function assignmentRecord(db: Db, all: ReturnType<typeof tables> extends Steps<i
     ...(passed ? [] : findings.filter((f) => f.raisedBy === "reviewer" && f.severity === "blocking" && f.candidateId === a.currentCandidateId).map((f) => `Blocking finding ${f.findingId} on the current candidate ${f.candidateId} is open.`)),
     ...findings.filter((f) => f.outstanding).map((f) => `Architect finding ${f.findingId}, raised on ${f.candidateId}, is outstanding: ${f.description}`),
     ...(assessments.at(-1)?.results ?? []).filter((r) => r.result === "unmet").map((r) => `Requirement ${r.requirementId} was assessed as unmet.`),
+    ...(assessments.at(-1)?.results ?? []).filter((r) => r.result === "unverified").map((r) => `Requirement ${r.requirementId} could not be verified.`),
     ...(implementations.at(-1)?.requirementCoverage ?? []).filter((c) => c.status !== "implemented").map((c) => `Requirement ${c.requirementId} is reported as ${c.status}.`),
     ...runs.filter((r) => r.status === "interrupted" || r.status === "running").map((r) => `Run ${r.id} (${r.step}) is ${r.status}: its outcome is unknown.`),
     ...(a.blockReason ? [`The assignment is ${a.state}: ${a.blockReason}`] : []),
@@ -280,6 +284,7 @@ function assignmentRecord(db: Db, all: ReturnType<typeof tables> extends Steps<i
     planHistory: cap(planHistory, "plan history"), runs: cap(runs, "runs"), implementations: cap(implementations, "implementations"),
     reviews: cap(reviews, "reviews"), findings: cap(findings, "findings"), corrections: cap(corrections, "corrections"), assessments: cap(assessments, "assessments"),
     approvals: cap(approvals, "approvals"), decisions: cap(decisions, "decisions"), transitions: cap(transitions, "transitions"), unresolved,
+    permissions: cap((all.permissions.get(id) ?? []).map((r) => ({ at: r.at, runId: r.runId, command: r.command, disposition: r.disposition, why: r.why })), "permission requests"),
   };
 }
 export type AssignmentRecord = ReturnType<typeof assignmentRecord>;

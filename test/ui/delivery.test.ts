@@ -234,7 +234,7 @@ test("Normal mode says why the delivery instructions were rejected, as the Archi
   const r = rig({ arch: { override: (q: AgentRequest) => (q.step === "ARCHITECT_ASSESSMENT" && n++ === 0 ? real.run(q).then((x) => {
     const doc = structuredClone(x.output) as Record<string, unknown>;
     doc.overall = "fail";
-    doc.delivery = { result: "unmet", evidence: [{ kind: "note", ref: why }] };
+    doc.delivery = { result: "unmet", cause: "implementation", evidence: [{ kind: "note", ref: why }] };
     return { ...x, output: doc };
   }) : undefined) } });
   const id = r.create().id;

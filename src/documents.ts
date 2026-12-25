@@ -14,6 +14,10 @@ export interface ImplementationAssignment {
   summary: string;
   tasks: PlanTask[];
   workspace: { root: string; allowedPaths: string[] };
+  /** Commands the Architect expects the Implementer to need. They allow nothing until the owner delegates them (NXR-1). */
+  capabilities?: Array<{ command: string; why: string }>;
+  /** The commands that verify the work, as they are to be run. Registered so that they can be shown and delegated; they allow nothing by themselves. */
+  verification?: Array<{ command: string; why: string }>;
 }
 
 export interface ChangeRecord { path: string; description: string }
@@ -58,13 +62,25 @@ export interface CorrectionRequest {
   blockingFindings: BlockingFinding[];
 }
 
-export interface RequirementResult { requirementId: string; result: "met" | "unmet"; evidence: Evidence[] }
+/** Why something is unmet, in the Architect's words. Only `implementation` is a fault of the work and is corrected by itself. */
+export type UnmetCause = "implementation" | "operational" | "unclear";
+export interface RequirementResult { requirementId: string; result: "met" | "unmet" | "unverified"; cause?: UnmetCause; evidence: Evidence[] }
 export interface VerificationResult {
   schema: "nexus.verification-result/1";
   assignmentId: string; sessionId: string; candidateId: string; overall: "pass" | "fail";
   results: RequirementResult[];
   /** Whether the report's delivery instructions were found right. */
-  delivery?: { result: "met" | "unmet"; evidence: Evidence[] };
+  delivery?: { result: "met" | "unmet" | "unverified"; cause?: UnmetCause; evidence: Evidence[] };
+  /** What kept the Architect from looking or from running something (access, a tool). Not a defect of the work, and not the owner's decision. */
+  accessProblem?: string;
+  /** Why correcting the work is not enough and the owner has to decide (scope, permission, cost, something destructive, doubt). */
+  ownerDecision?: string;
+}
+
+export interface DecisionResult {
+  schema: "nexus.decision-result/1";
+  assignmentId: string; sessionId: string; candidateId: string;
+  decisions: Array<{ requestId: string; decision: "allow" | "refuse" | "escalate"; reason: string; instruction?: string }>;
 }
 
 export interface OwnerApprovalRequest {
@@ -89,8 +105,20 @@ export interface ArchitectureRequest {
 }
 export interface AssessmentRequest {
   schema: "nexus.assessment-request/1";
+  /** What NEXUS has on record of the assignment (record.ts). */
+  record?: Record<string, unknown>;
   assignmentId: string; sessionId: string; candidateId: string;
   report: ImplementationReport; requirements: RequirementText[];
+}
+
+/** What the Architect is asked between runs: each waiting permission, and what NEXUS would let it allow. */
+export interface DecisionRequest {
+  schema: "nexus.decision-request/1";
+  assignmentId: string; sessionId: string; candidateId: string;
+  requirements: RequirementText[]; tasks: PlanTask[];
+  report: ImplementationReport;
+  delegated: { forms: string[]; commands: string[] };
+  requests: Array<{ id: string; command: string; decidable: boolean; script?: string; note?: string }>;
 }
 
 export interface DocumentTypes {
@@ -98,6 +126,7 @@ export interface DocumentTypes {
   implementationReport: ImplementationReport;
   reviewFindings: ReviewFindings;
   correctionRequest: CorrectionRequest;
+  decisionResult: DecisionResult;
   verificationResult: VerificationResult;
   ownerApprovalRequest: OwnerApprovalRequest;
   reviewRequest: ReviewRequest;

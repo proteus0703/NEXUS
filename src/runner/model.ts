@@ -88,7 +88,7 @@ export interface CatalogueView {
   uses: Readonly<Record<string, Readonly<Record<"reads" | "builds", { tools: readonly string[]; nativeTools?: readonly string[]; permissionMode?: string; says: string }>>>>;
 }
 
-export interface UsageRow { reports: number; inputTokens: number; outputTokens: number; costUsdEstimate: number | null }
+export interface UsageRow { reports: number; inputTokens: number; outputTokens: number; costUsdEstimate: number | null; cachedInputTokens?: number }
 export interface RunRow {
   runId: string; projectId: string; assignmentId: string; sessionId: string; role: ProviderRoleName; step: string; connectionId: string;
   configuration: string; status: string; code: string; reason: string; turns: number; usage: UsageRow | null; workspaceDigest: string | null;

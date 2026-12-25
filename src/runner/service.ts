@@ -21,13 +21,18 @@ import { readProjectSettings } from "../workspace/config.ts";
 import { chargeableConnection } from "../workspace/catalogue.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { digestOf } from "../digest.ts";
 import { openRunPrompts, PromptDesk, type PendingPrompt, type RunPrompts } from "./prompts.ts";
+import { isUnattended, saveUnattended } from "./unattended.ts";
+import { getAssignment } from "../assignments.ts";
+import { COMMAND_FORMS, currentDelegation, decide, decideVerification, delegable, DELEGATION_DISCLOSURE, delegationDisclosureDigest, FORM_NAMES, grantDelegation, JUDGED_FORMS, movesFolder, offeredToOwner, permissions, endDelegations, planCommands, placesOf, type Places, type Configurations, verificationCommands, verificationDelegation, recordPermission, redactCommand, revokeDelegation, workspaceOfAssignment } from "../delegation.ts";
 import { join } from "node:path";
 import type { AgentAdapter, AgentRequest } from "../agents.ts";
 import type { OwnerAuthenticator } from "../approvals.ts";
 import { stillRuns, configurationDigest, nativeAsks, type Connection } from "../capabilities/connection.ts";
 import { NEXUS_PARTS, providerMatrix, SUPPORT_STATES, type SupportState } from "../capabilities/matrix.ts";
 import { allRows, getRow, withTransaction, type Db } from "../db.ts";
+import { FILES_KEY, type RunEvidence } from "../record.ts";
 import type { EngineHooks, Fix, RunInfo } from "../engine.ts";
 import { effectiveLimits } from "../isolation/limits.ts";
 import { NexusError } from "../errors.ts";
@@ -160,7 +165,7 @@ export const providerRole = (db: Db, projectId: string, role: Role): string | nu
 /** As the other execution settings, when a project's workspace is taken away. */
 const consentKey = (projectId: string, role: Role): string => `provider_chargeable:${projectId}:${role}`;
 export function clearProviderRoles(db: Db, projectId: string): void {
-  for (const role of ROLES) if (providerRole(db, projectId, role) !== null) writeJson(db, roleKey(projectId, role), null);
+  for (const role of ROLES) if (providerRole(db, projectId, role) !== null) { writeJson(db, roleKey(projectId, role), null); endDelegations(db, projectId, role); }
 }
 
 /**
@@ -182,6 +187,7 @@ export function providerHooks(db: Db, base: EngineHooks & FinishedRuns, service?
       const code = service.store.run(runId)?.code;
       return code === "START_REFUSED" || (after === "interruption" && !service.store.asked(runId));
     },
+    evidence: (projectId, assignmentId) => service?.runEvidence(projectId, assignmentId) ?? [],
     admit: (request) => {
       const chosen = providerRole(db, request.projectId, request.role);
       if (chosen !== null) {
@@ -228,6 +234,9 @@ export interface ProviderRecords {
   runs: Array<RunRecord & Pick<RunDetail, "calls" | "tokenEvents" | "boundary" | "unsettled" | "effort">>;
   usage: UsageTotals;
 }
+
+/** Whether NEXUS starts this connection's program so that each shell command begins in the project folder (claude-code/native-plan.ts). */
+const folderFixed = (c: Connection): boolean => c.adapterId === "claude-code" && c.execution === "native";
 
 export interface ProviderServiceOptions {
   db: Db;
@@ -290,6 +299,8 @@ export class ProviderService {
   /** This running NEXUS, as kept with what a run started from: what an earlier one left is not held against a provider. */
   #running = randomUUID();
   /** The check in flight: how to stop it, and when it has ended. */
+  /** Runs started to return to the project folder after each command: only these have requests judged under a delegation. */
+  #fixed = new Set<string>();
   #checking: { stop: AbortController; ended: Promise<unknown> } | null = null;
 
   constructor(opts: ProviderServiceOptions) {
@@ -306,7 +317,10 @@ export class ProviderService {
     this.#ollama = opts.ollama ?? ollamaHttp();
     this.#ask = opts.askProgram ?? ((program, args, env) => askProgram({ supervisor: this.#execution.supervisor, owner: LOOKING, program: this.#findProgram }, program, args, env, this.#folder));
     this.#found = this.store.foundProviders().filter(isFound);
-    this.prompts = new PromptDesk({ record: (entry) => this.store.record(entry), ...(opts.promptWaitMs === undefined ? {} : { waitMs: opts.promptWaitMs }) });
+    this.prompts = new PromptDesk({ record: (entry) => this.store.record(entry), unattended: (projectId, assignmentId) => isUnattended(this.#db, projectId, assignmentId),
+      verifies: (owner, connection, input) => owner.role !== "implementer" && this.#fixed.has(owner.runId) && decideVerification(this.#db, { projectId: owner.projectId, assignmentId: owner.assignmentId, role: owner.role, configuration: configurationDigest(connection), configurations: this.#configurations(owner.projectId), places: placesOf(this.#environment()), tool: "Bash", input }),
+      rule: (owner, connection, tool, input) => decide(this.#db, { projectId: owner.projectId, assignmentId: owner.assignmentId, configuration: configurationDigest(connection), folderFixed: this.#fixed.has(owner.runId), places: placesOf(this.#environment()), tool, input }),
+      note: (owner, record) => recordPermission(this.#db, owner.projectId, owner.assignmentId, record), ...(opts.promptWaitMs === undefined ? {} : { waitMs: opts.promptWaitMs }) });
     this.connections = new ProviderConnections({
       store: this.store, authenticator: opts.authenticator, now: this.#now, rights: this.#rights,
       adapter: (owner, connection) => this.#adapter(owner, connection),
@@ -367,6 +381,60 @@ export class ProviderService {
   }
 
   /** The provider of a live connection: the vendor's own program through the launcher this service was given, or Ollama on this computer. */
+  #configurations(projectId: string): Configurations {
+    const of = (role: "implementer" | "reviewer" | "architect"): string | null => {
+      const { id } = this.#chosen(projectId, role);
+      const connection = id === null ? undefined : this.find(id)?.connection;
+      return connection ? configurationDigest(connection) : null;
+    };
+    return { implementer: of("implementer"), reviewer: of("reviewer"), architect: of("architect") };
+  }
+
+  /** Whether delegating verification would do anything: a command that could run, and a Reviewer or Architect it would give a shell to. */
+  #verifiable(projectId: string, assignmentId: string): boolean {
+    const a = getAssignment(this.#db, projectId, assignmentId);
+    if (!a?.plan) return false;
+    const ws = workspaceOfAssignment(this.#db, a);
+    return planCommands({ verification: a.plan.verification }, ws).length > 0 && (["reviewer", "architect"] as const).some((role) => {
+      const { id } = this.#chosen(projectId, role);
+      const connection = id === null ? undefined : this.find(id)?.connection;
+      return connection !== undefined && folderFixed(connection);
+    });
+  }
+
+  /** Whether this run is a Reviewer's or Architect's Claude Code that the owner let run the plan's verification commands. */
+  #verifies(owner: Owner, c: Connection): boolean {
+    if (owner.role === "implementer" || !folderFixed(c)) return false;
+    const now = this.#configurations(owner.projectId);
+    const d = verificationDelegation(this.#db, owner.projectId, owner.assignmentId, now);
+    const a = d && getAssignment(this.#db, owner.projectId, owner.assignmentId);
+    return !!a?.plan && now[owner.role] === configurationDigest(c) && verificationCommands(a.plan.verification ?? [], workspaceOfAssignment(this.#db, a)).length > 0;
+  }
+
+  /**
+   * What the provider's own program refused (LQ-6). It stays refused. Under a delegation, a command that can be shown whole and was not
+   * refused before is left for the Architect, to say how the work goes on without it. Nothing of the request is kept unredacted.
+   */
+  #noteDenied(owner: Owner, c: Connection, denied: Array<{ tool: string; input: Record<string, unknown> }>): void {
+    const d = currentDelegation(this.#db, owner.projectId, owner.assignmentId, configurationDigest(c));
+    const known = permissions(this.#db, owner.projectId, owner.assignmentId);
+    const here = new Set(known.filter((r) => r.runId === owner.runId).map((r) => r.digest));
+    denied.forEach((x, i) => {
+      const target = String(x.input.command ?? x.input.file_path ?? x.input.path ?? x.input.pattern ?? x.input.url ?? "");
+      const digest = digestOf(target);
+      // Asked of NEXUS's desk, or listed twice: it is on record already.
+      if (here.has(digest)) return;
+      here.add(digest);
+      const shown = redactCommand(target);
+      const before = known.some((r) => r.scope === "provider" && r.digest === digest) || d?.declined.includes(digest) === true;
+      const forArchitect = d !== null && !before && x.tool === "Bash" && !shown.masked && target !== "";
+      recordPermission(this.#db, owner.projectId, owner.assignmentId, {
+        runId: owner.runId, seq: 1000 + i, at: new Date().toISOString(), tool: x.tool, command: shown.text, masked: shown.masked, digest, scope: "provider",
+        script: null, scriptDigest: null, disposition: forArchitect ? "WAITING" : "REFUSED", why: "the provider's own program refused this, and NEXUS cannot allow it",
+      });
+    });
+  }
+
   #liveAdapter(owner: Owner, c: Connection, timeoutMs: number): ProviderAdapter {
     if (c.adapterId === "ollama") return ollamaAdapter({ http: this.#ollama, ...(c.billingAllowed.includes("usage-credits") ? { remoteBilling: "usage-credits" as const } : {}) });
     const launcher = this.#launcher ?? supervisorLauncher({ supervisor: this.#execution.supervisor, owner, program: this.#findProgram });
@@ -379,10 +447,17 @@ export class ProviderService {
     }
     const folder = join(this.#folder, owner.runId);
     mkdirSync(folder, { recursive: true });
+    // Only a delegated assignment's Implementer is started differently; what the program does otherwise is left as it was.
+    const verifies = this.#verifies(owner, c);
+    const fixFolder = verifies || (folderFixed(c) && owner.role === "implementer" && currentDelegation(this.#db, owner.projectId, owner.assignmentId, configurationDigest(c)) !== null);
+    // Judged under the delegation only where the settings the program starts with do not undo it.
+    const startedIn = this.#execution.host.workspaceOf(owner.projectId) ?? folder;
+    if (fixFolder && !movesFolder(startedIn, placesOf(this.#environment()))) this.#fixed.add(owner.runId);
     return claudeNativeAdapter({
+      fixFolder, verifies,
       launcher, rightsProblem: () => this.connections.rightsProblem(), connection: c, role: owner.role, workspaceRoot: this.#execution.host.workspaceOf(owner.projectId) ?? folder,
       envSource: this.#environment, limits: DEFAULT_LIMITS, maxTurns: PROGRAM_TURN_LIMIT, maxBudgetUsd: Math.min(5, c.limits?.maxCostUsdEstimate ?? 5), timeoutMs,
-      ...(nativeAsks(c) ? { prompts: (signal: AbortSignal, lifetimeMs: number) => this.#openPrompts(owner, c, folder, signal, lifetimeMs) } : {}),
+      ...(nativeAsks(c) || verifies ? { prompts: (signal: AbortSignal, lifetimeMs: number) => this.#openPrompts(owner, c, folder, signal, lifetimeMs) } : {}),
       ...(c.billingAllowed.includes("subscription") ? { noKeyMeans: "subscription" as const } : {}),
     });
   }
@@ -395,6 +470,31 @@ export class ProviderService {
   #openPrompts(owner: Owner, c: Connection, folder: string, signal: AbortSignal, lifetimeMs: number): Promise<RunPrompts> {
     const isRun = owner.projectId !== "connection-check";
     return openRunPrompts({ desk: this.prompts, owner, connection: c, folder, signal, lifetimeMs, answers: isRun, onEvent: (event) => { if (isRun) this.store.noteToken(owner.runId, event); } });
+  }
+
+  /** The owner leaves an assignment unattended, or comes back to it (NXR-1). Leaving refuses what already waits. */
+  setUnattended(projectId: string, assignmentId: string, on: boolean): void {
+    saveUnattended(this.#db, projectId, assignmentId, on);
+    if (on) this.prompts.refuseWaiting(projectId, assignmentId);
+  }
+
+  /** The Implementer's provider as it is now, as a delegation is judged against it (engine.ts). */
+  delegationContext(projectId: string): { configuration: string; folderFixed: boolean; places: Places } | null {
+    const { id } = this.#chosen(projectId, "implementer");
+    const connection = id === null ? undefined : this.find(id)?.connection;
+    return connection && nativeAsks(connection) ? { configuration: configurationDigest(connection), folderFixed: folderFixed(connection), places: placesOf(this.#environment()) } : null;
+  }
+
+  /** The owner gives an assignment its envelope (NXR-1), for the Implementer's connection as it is now, or takes it back with null. */
+  setDelegation(projectId: string, assignmentId: string, grant: { classes: readonly unknown[]; disclosure: unknown; by: string } | null): void {
+    if (grant === null) { revokeDelegation(this.#db, projectId, assignmentId); return; }
+    const { id } = this.#chosen(projectId, "implementer");
+    const connection = id === null ? undefined : this.find(id)?.connection;
+    if (!connection || !nativeAsks(connection)) throw new NexusError("INVALID_INPUT", "the Implementer's provider here asks nobody for permission, so there is nothing to delegate");
+    const verify = grant.classes.includes("verify");
+    if (verify && !this.#verifiable(projectId, assignmentId)) throw new NexusError("INVALID_INPUT", "there is nothing verification would do here: the plan lists no test command that could run, or neither the Reviewer nor the Architect is a Claude Code connection");
+    const { reviewer, architect } = this.#configurations(projectId);
+    grantDelegation(this.#db, { projectId, assignmentId, configuration: configurationDigest(connection), ...grant, at: new Date().toISOString(), ...(verify ? { verifiers: { reviewer, architect } } : {}) });
   }
 
   /** The provider prompts that wait for the owner's answer. */
@@ -506,6 +606,7 @@ export class ProviderService {
           const found = this.find(connectionId);
           writeJson(this.#db, consentKey(projectId, role), consent && found ? { ...consent, connectionId, configuration: configurationDigest(found.connection) } : null);
           writeJson(this.#db, roleKey(projectId, role), connectionId);
+          if (previous !== connectionId) endDelegations(this.#db, projectId, role);
           ended(projectId);
         }
       }
@@ -562,7 +663,7 @@ export class ProviderService {
     // A new name or description alone leaves the configuration, and so what was asked to run on it, as it was.
     const material = existing !== undefined && existing !== null && configurationDigest(existing.connection) !== configurationDigest({ ...connection, id });
     this.connections.change(credential, "save-connection", id, (by) => {
-      if (material) ending?.(id);
+      if (material) { this.#endDelegationsUsing(id); ending?.(id); }
       this.store.saveConnection({ name, about, connection: { ...connection, id }, by, removed: false });
     });
     this.#asked.delete(id);
@@ -571,8 +672,15 @@ export class ProviderService {
 
   removeConnection(credential: unknown, id: string, ending?: (connectionId: string) => void): void {
     const found = this.#mine(id);
-    this.connections.change(credential, "remove-connection", id, (by) => { ending?.(id); this.store.saveConnection({ ...found, by, removed: true }); });
+    this.connections.change(credential, "remove-connection", id, (by) => { this.#endDelegationsUsing(id); ending?.(id); this.store.saveConnection({ ...found, by, removed: true }); });
     this.#asked.delete(id);
+  }
+
+  #endDelegationsUsing(connectionId: string): void {
+    for (const { key } of allRows<{ key: string }>(this.#db, "SELECT key FROM meta WHERE substr(key,1,10)='prov_role:' AND value=?", JSON.stringify(connectionId))) {
+      const [, projectId, role] = key.split(":");
+      endDelegations(this.#db, projectId!, role as Role);
+    }
   }
 
   #mine(id: string): SavedConnection {
@@ -608,6 +716,14 @@ export class ProviderService {
         // A question is on record only once the engine has closed its run as blocked: a discarded run asked nobody.
         recorded: (runId) => getRow(this.#db, "SELECT 1 FROM agent_runs WHERE id=? AND status='blocked'", runId) !== undefined,
         noteUnsettled: (runId, files) => writeJson(this.#db, unsettledKey(runId), files),
+        noteFiles: (runId, files) => writeJson(this.#db, FILES_KEY(runId), files),
+        unattended: (projectId, assignmentId) => isUnattended(this.#db, projectId, assignmentId),
+        delegated: (projectId, assignmentId, configuration) => {
+          const d = currentDelegation(this.#db, projectId, assignmentId, configuration);
+          return d ? { commands: d.commands.map((c) => c.text), forms: d.classes.filter((f) => f !== "verify").map((f) => FORM_NAMES[f]) } : undefined;
+        },
+        verifies: (owner, connection) => this.#verifies(owner, connection),
+        noteDenied: (owner, connection, denied) => this.#noteDenied(owner, connection, denied),
         leftBy: (runId) => readJson<string>(this.#db, `workspace_after:${runId}`),
         blueprint: (projectId) => { const chosen = readBlueprint(this.#db, projectId); return chosen === null ? null : readBlueprintDocs(chosen); },
         adapter: (owner, onToolServer, connection, timeoutMs) => this.#adapter(owner, connection, onToolServer, timeoutMs),
@@ -813,6 +929,7 @@ export class ProviderService {
     if (connectionId !== null) this.offered(connectionId);
     this.assertRoleSettable(projectId, connectionId !== null);
     writeJson(this.#db, consentKey(projectId, which), null); // a choice made for what was there before is not one of this
+    if (providerRole(this.#db, projectId, which) !== connectionId) endDelegations(this.#db, projectId, which);
     writeJson(this.#db, roleKey(projectId, which), connectionId);
   }
 
@@ -1081,10 +1198,22 @@ export class ProviderService {
       // What the program said it used, beside what was chosen. A run without a report stays unknown, not nothing.
       p.effort.history = p.effort.history.map((row) => {
         const used = row.via === "program" ? this.store.run(row.runId)?.usage : null;
-        return used && used.reports > 0 ? { ...row, usage: { inputTokens: used.inputTokens, outputTokens: used.outputTokens, costUsdEstimate: used.costUsdEstimate } } : row;
+        return used && used.reports > 0 ? { ...row, usage: { inputTokens: used.inputTokens, outputTokens: used.outputTokens, costUsdEstimate: used.costUsdEstimate, ...(used.cachedInputTokens === undefined ? {} : { cachedInputTokens: used.cachedInputTokens, ...(used.cachedPartial ? { cachedPartial: true } : {}) }) } } : row;
       });
     }
     return overview;
+  }
+
+  /** The tools each run of an assignment used, by name and number, and the folder's fingerprint where NEXUS took one (record.ts). */
+  runEvidence(projectId: string, assignmentId: string): RunEvidence[] {
+    return this.store.runs().filter((r) => r.projectId === projectId && r.assignmentId === assignmentId).map((r) => {
+      const tools: Record<string, number> = {};
+      for (const c of this.store.calls(r.runId)) {
+        const name = c.code.startsWith("native:") ? c.code.slice(7) : c.tool !== "run" && c.outcome === "done" ? c.tool : null;
+        if (name !== null) tools[name] = (tools[name] ?? 0) + 1;
+      }
+      return { runId: r.runId, tools, folderAfter: r.workspaceDigest ?? null };
+    });
   }
 
   showOnAssignment(model: AssignmentModel): AssignmentModel {
@@ -1093,6 +1222,29 @@ export class ProviderService {
       if (!agent?.config || (!this.#operational && providerRole(this.#db, model.project.id, role) === null)) continue;
       const config = this.#shownAs(model.project.id, role, agent.config);
       model.panels[role].agent = { ...agent, config, displayName: config.modelName, label: `${config.modelName} / ${agent.kind}` };
+    }
+    // Only where the Implementer's provider asks anybody at all: Codex asks nobody, and there is then nothing to switch off.
+    const { id } = this.#chosen(model.project.id, "implementer");
+    const connection = id === null ? undefined : this.find(id)?.connection;
+    const assignmentId = model.panels.control.assignment.id;
+    if (connection && nativeAsks(connection)) model.panels.control.unattended = { on: isUnattended(this.#db, model.project.id, assignmentId), refused: this.store.refusedUnattended(model.project.id, assignmentId) };
+    const asks = connection !== undefined && nativeAsks(connection);
+    const requests = permissions(this.#db, model.project.id, assignmentId);
+    const plan = getAssignment(this.#db, model.project.id, assignmentId)?.plan;
+    if (asks || requests.length > 0) {
+      const held = asks ? currentDelegation(this.#db, model.project.id, assignmentId, configurationDigest(connection)) : null;
+      model.panels.control.delegation = {
+        offered: asks && plan != null, on: held !== null,
+        disclosure: { lines: [...DELEGATION_DISCLOSURE.lines], digest: delegationDisclosureDigest() },
+        // Verification is offered only where it would do something, and shown as given only while it still holds.
+        forms: COMMAND_FORMS.filter((f) => f !== "verify" || this.#verifiable(model.project.id, assignmentId)).map((f) => ({ id: f, name: FORM_NAMES[f], judged: JUDGED_FORMS.includes(f),
+          granted: f === "verify" ? verificationDelegation(this.#db, model.project.id, assignmentId, this.#configurations(model.project.id)) !== null : held?.classes.includes(f) ?? false })),
+        // What would be, or is, covered: the same choice the grant makes, with what each script runs.
+        commands: (held ? held.commands : plan ? delegable(planCommands(plan, workspaceOfAssignment(this.#db, getAssignment(this.#db, model.project.id, assignmentId)!)), workspaceOfAssignment(this.#db, getAssignment(this.#db, model.project.id, assignmentId)!)) : [])
+          .map((c) => (c.script === null ? c.text : `${c.text} (runs: ${c.script})`)),
+        requests: requests.slice(-50).map((r) => ({ at: r.at, command: r.command, disposition: r.disposition, why: r.why })),
+        allowable: held ? offeredToOwner(this.#db, model.project.id, assignmentId).map((r) => ({ digest: r.digest, command: r.command, script: r.script, refused: r.disposition === "ARCHITECT_REFUSED" })) : [],
+      };
     }
     return model;
   }

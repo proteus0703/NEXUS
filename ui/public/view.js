@@ -80,6 +80,7 @@ export function summarizeOutput(step, output) {
   if (step === "ARCHITECTURE_ASSESSMENT") return `plan: ${clipText(String(o.summary ?? ""), 100)} (${n(o.tasks)} task(s))`;
   if (step === "IMPLEMENTATION" || step === "CORRECTION") return `${clipText(String(o.summary ?? ""), 80)} (${n(o.changes)} change(s))`;
   if (step === "INDEPENDENT_REVIEW") return `verdict ${String(o.verdict ?? "?")}, ${n(o.findings)} finding(s)`;
+  if (step === "DELEGATION_DECISION") return `${n(o.decisions)} permission decision(s)`;
   if (step === "ARCHITECT_ASSESSMENT") return `assessment ${String(o.overall ?? "?")} over ${n(o.results)} requirement(s)`;
   return clipText(String(JSON.stringify(output)), 160);
 }
@@ -271,3 +272,11 @@ let productUse = false;
  */
 export function setProduct(on) { productUse = on === true; }
 export const isProduct = () => productUse;
+
+/**
+ * Token counts in words. Input includes what the model read again from its cache; that part is said where the provider said it.
+ * @param {{ inputTokens: number, outputTokens: number, cachedInputTokens?: number, cachedPartial?: boolean }} u
+ */
+export function tokensLine(u) {
+  return `${u.inputTokens} input tokens${u.cachedInputTokens === undefined ? "" : u.cachedPartial ? ` (at least ${u.cachedInputTokens} of them read again from cache; not every report said)` : ` (${u.cachedInputTokens} of them read again from cache)`} and ${u.outputTokens} output tokens`;
+}

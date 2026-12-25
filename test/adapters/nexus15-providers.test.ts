@@ -5,7 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CODEX_DISABLED, answerDocument, codexAdapter, codexArgs, codexBilling, codexItemTool, codexSandbox, codexVersion } from "../../src/adapters/codex/adapter.ts";
+import { CODEX_DISABLED, answerDocument, codexAdapter, codexArgs, codexBilling, codexItemTool, codexSandbox, codexVersion, CODEX_WINDOWS_SHELL } from "../../src/adapters/codex/adapter.ts";
 import { ollamaAdapter, ollamaModels, type HttpReply, type OllamaHttp } from "../../src/adapters/ollama/adapter.ts";
 import type { NativeLauncher } from "../../src/adapters/claude-code/native-adapter.ts";
 import type { Connection } from "../../src/capabilities/connection.ts";
@@ -53,7 +53,7 @@ test("Codex: the launch is the vendor's non-interactive mode, in its own sandbox
   // Q8: the run is started without the owner's configuration (codex-isolation.test.ts says what each of these keeps out).
   const isolation = ["--ignore-user-config", "--no-subagents", ...CODEX_DISABLED.flatMap((f) => ["--disable", f])];
   assert.deepEqual(spec.args, ["exec", "--json", "--color", "never", "--skip-git-repo-check", ...isolation, "--sandbox", "workspace-write", "--cd", "C:\\work\\project", "--model", "gpt-6.2-sol", "-c", 'approval_policy="never"', "-c", 'windows.sandbox="elevated"', "-c", 'web_search="disabled"', "-c", 'model_reasoning_effort="high"', "-"]);
-  assert.equal(spec.input, "the task", "the task is given on standard input");
+  assert.equal(spec.input, "the task" + (process.platform === "win32" ? CODEX_WINDOWS_SHELL : ""), "the task is given on standard input");
   assert.deepEqual(Object.keys(spec.env), ["PATH"], "no key reaches the program: what pays is the owner's own sign-in");
   assert.equal(spec.args.some((a) => /danger|bypass|yolo|full-auto/.test(a)), false);
   assert.deepEqual(seen.asked, [["--version"], ["login", "status"]]);
@@ -62,7 +62,7 @@ test("Codex: the launch is the vendor's non-interactive mode, in its own sandbox
     basis: { model: "configured", permissionMode: "configured", runtime: "detected", billing: "detected", tools: "unreported" } });
   assert.deepEqual(events.slice(1), [
     { type: "foreign-tool", name: "Command" }, { type: "foreign-tool", name: "Edit" },
-    { type: "usage", inputTokens: 24763, outputTokens: 122, costUsdEstimate: null },
+    { type: "usage", inputTokens: 24763, outputTokens: 122, costUsdEstimate: null, cachedInputTokens: 24448 },
     { type: "completed", output: { ok: true }, turns: 1 },
   ], "each thing Codex did is reported once, by the rule the owner approved it under");
   assert.equal(adapter.reportsCost, false, "Codex reports tokens, not money: a cost limit cannot be held for it");

@@ -130,8 +130,12 @@ function totals(runs: readonly RunRecord[]): UsageTotals {
     total.reports += usage?.reports ?? 0;
     total.inputTokens += usage?.inputTokens ?? 0;
     total.outputTokens += usage?.outputTokens ?? 0;
+    if (usage?.cachedInputTokens !== undefined) total.cachedInputTokens = (total.cachedInputTokens ?? 0) + usage.cachedInputTokens;
+    if (usage?.cachedPartial) total.cachedPartial = true;
     total.costUsdEstimate = total.costUsdEstimate === null || usage?.costUsdEstimate == null ? null : Math.round((total.costUsdEstimate + usage.costUsdEstimate) * 1e9) / 1e9;
   }
+  // Some runs said how much was cached and others did not: the sum is a floor.
+  if (total.cachedInputTokens !== undefined && runs.some((r) => r.usage?.reports && r.usage.cachedInputTokens === undefined)) total.cachedPartial = true;
   return total;
 }
 interface SavedRow { connection_id: string; name: string; about: string; connection_json: string; saved_by: string; removed: number }
@@ -438,6 +442,11 @@ export class ProviderStore {
   record(e: ToolRecord): void {
     this.#run("INSERT INTO tool_calls(run_id,call_seq,tool,subject,input_sha256,outcome,code,at) VALUES(?,?,?,?,?,?,?,?)",
       e.runId, e.seq, e.tool, e.subject, e.inputSha256, e.outcome, e.code, e.at);
+  }
+
+  /** How many permission requests of an assignment were refused because its owner was away. */
+  refusedUnattended(projectId: string, assignmentId: string): number {
+    return this.#get<{ n: number }>("SELECT count(*) n FROM tool_calls t JOIN runs r ON r.run_id=t.run_id WHERE r.project_id=? AND r.assignment_id=? AND t.code='UNATTENDED'", projectId, assignmentId)?.n ?? 0;
   }
 
   calls(runId: string): ToolRecord[] {

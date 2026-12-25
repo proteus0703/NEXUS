@@ -24,6 +24,15 @@ next, and every step, decision and finding is recorded.
 
 - **A fixed engineering workflow**: requirements, plan, your approval, implementation, independent review, a limited number
   of correction rounds, final verification, your acceptance. A role cannot approve its own work.
+- **Architect supervision and bounded delegation**: for one assignment you can delegate a named part of Claude Code's
+  permission prompts. NEXUS decides reading and git inspection, the Architect decides npm scripts and node files between
+  runs, and every decision is checked against what you delegated. It widens what runs without you and confines nothing.
+- **Independent verification**: the plan registers the commands that verify the work. The Reviewer and the Architect can
+  run them themselves, and a review or assessment is not accepted if the project folder differs when it ends.
+- **Automatic correction routing**: review findings, and what the Architect finds not met through a fault of the work, go
+  back to the Implementer by themselves. What could not be verified is never passed, and is not sent for correction.
+- **Evidence continuity**: the assessing Architect is given NEXUS's own record of the assignment, with what NEXUS noted,
+  what agents worded and what nobody recorded kept apart.
 - **A provider, model and reasoning effort per role and per project**, set from the role's own dialog, with a default team
   from a first-run setup wizard.
 - **Persistent consent with limits**: you consent to a connection once, it holds until you take it back or change it, and
@@ -110,13 +119,14 @@ For an icon on the desktop and in the Start menu, run `npm run desktop:install` 
 |---|---|
 | Workflow, approvals, pause, halt, recovery, step time limit | Works. Exercised by automated tests with scripted agents, and by the owner in supervised live runs |
 | One assignment across three providers | Done once and accepted by the owner: Codex as Architect (plan and final verification), Claude Code as Implementer and Ollama as Reviewer. Three steps were first refused (a wrong digest from Codex, a NEXUS defect, an unapproved tool) and each was corrected |
+| A supervised live assignment with delegated verification | Done once and accepted by the owner, in a supervised live assignment with twelve requirements (25 December 2026). The first candidate was accepted: all twelve requirements met, with no correction round. The Implementer, the Reviewer and the Architect each reported 42 passing tests; the Reviewer and the Architect ran the plan's registered verification commands themselves, under a delegation. Nothing needed correcting, so it exercised no automatic correction. The Architect's decisions on permission requests, the handling of refusals a provider's program lists, and the refusal of a review after the project folder changed are exercised by automated tests with scripted agents and are not claimed as qualified live; nor is anything claimed about the use the Architect made of NEXUS's record of the assignment |
 | Desktop icon, setup wizard with real providers, dialog windows | Checked and accepted by the owner on their own Windows desktop, in Google Chrome 134.0.6998.88 (Official Build), 64-bit, on Windows 11. After updating Chrome, the owner's short smoke check in 159.0.8154.113 (Official Build), 64-bit, passed |
 | Delivery instructions | Exercised with stand-ins only; no live model has written them |
 | Remote access and phone layout | Automated and emulated tests only; not tried on a real phone or remote device |
 | Windows AppContainer and Linux container backends | Built, **off**. Not used to hold a real provider |
 | Isolation strong enough for an untrusted AI agent | **Not there** |
-| Full test suite | 2,702 passed, 0 failed, 4 skipped for reasons of the computer or session. Run with standard rights on one Windows 11 computer and verified at development commit `d4513b1` (in the private history); later changes are to documents and published pictures. The clean-folder run below is separate |
-| Publication copy in a clean folder | On an existing Windows 11 installation, **not a fresh Windows**, with a copy built from development commit `081f1bc`. With the browser set up: 2,616 passed, 0 failed, 4 skipped. The first run, before a browser was set up, had **2 failures and 1 cancelled test** ([known limitations](#known-limitations)). These test runs kept the rights of the window they were started from, which NEXUS counts as administrator rights, unlike the run above. Later document changes were not run this way |
+| Full test suite | Run twice with standard rights on one Windows 11 computer, at development commit `bda4768` (in the private history); later changes are to documents. Of 2,811 tests, the second run had 2,807 passed, 0 failed and 4 skipped for reasons of the computer or session. The first had **1 failure**, 2,806 passed and the same 4 skipped: a test that compares two clock readings was one millisecond out ([known limitations](#known-limitations)). The clean-folder run below is separate and older |
+| Publication copy in a clean folder | On an existing Windows 11 installation, **not a fresh Windows**, with a copy built from development commit `081f1bc`. With the browser set up: 2,616 passed, 0 failed, 4 skipped. The first run, before a browser was set up, had **2 failures and 1 cancelled test** ([known limitations](#known-limitations)). These test runs kept the rights of the window they were started from, which NEXUS counts as administrator rights, unlike the run above. Nothing later, code or documents, was run this way: the update of 25 December 2026 was not installed and tested in a clean folder |
 | Independent review (Review A) | Closed for Standard Mode. Deferred for Hardened Mode, with the isolation it would cover |
 | Independent security audit | None: no security firm has audited NEXUS |
 
@@ -134,6 +144,12 @@ table above. No browser or version is listed as supported.
 
 - A provider's program is not confined: it can read and change what your Windows account can, and use the network.
 - Codex's read-only sandbox can read your whole disk. That its `elevated` sandbox is what denies a write is not proven.
+- A delegation is not containment and not unrestricted unattended work: what it allows runs as your Windows account, the
+  plan's verification commands run the code the Implementer wrote outside any sandbox, and the limits on runs, time and
+  cost still stop an assignment and ask you.
+- The commands and paths a provider's own tools use are not recorded, so a requirement about what a role ran can stay
+  unverified. Marking agent-written text as untrusted is advice to a model: it cannot guarantee that injected text is
+  ignored.
 - Local models cannot run commands in a folder of your own. Blueprint documents cannot be asked for on demand.
 - Records are not tamper-proof against anyone who can change NEXUS's files, and redaction by pattern can miss.
 - Windows only. No installer, update mechanism or database migration.
@@ -141,6 +157,9 @@ table above. No browser or version is listed as supported.
   building their folders, before reaching the code they test. A third was cancelled at its 60-second limit, almost
   certainly while NEXUS's own removal code was running; that the removal is slow there cannot be ruled out. All three
   passed in both later whole runs; one `EPERM` failure recurred once when its files were run again.
+- **An intermittent test failure, cause known.** A waiting permission prompt's two times are taken from two readings of
+  the clock, so they can be 45,001 ms apart where 45,000 is meant, and the test that compares them then fails. It happened
+  once in two whole runs. The prompt is still answered after the wait NEXUS keeps. It is not corrected.
 
 The full list: [security and limitations](docs/security.md).
 
