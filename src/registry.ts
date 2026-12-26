@@ -6,26 +6,20 @@ import { digestOf } from "./digest.ts";
 import { NexusError } from "./errors.ts";
 
 export interface ProjectConfig {
-  maxCorrectionCycles: number; // review->correction rounds allowed before a human must intervene
-  maxAgentRuns: number;        // total agent invocations allowed per assignment
-  maxTurnsPerRun: number;      // turns a single agent run may report
-  maxStepAttempts: number;     // attempts allowed for one step (initial + retries)
-  runTimeoutMs: number;        // wall-clock bound for one agent run
+  maxCorrectionCycles: number | null; // review->correction rounds before the owner is asked
+  maxAgentRuns: number | null;        // agent invocations per assignment before it waits
+  maxTurnsPerRun: number | null;      // turns a provider's program is started with
+  maxStepAttempts: number | null;     // attempts at one step before each further one needs the owner
+  runTimeoutMs: number | null;        // wall-clock bound for one agent run
+  /** Marks a record whose values are meant: one without it was written by an earlier version (policy.ts). */
+  limitsFormat?: number;
 }
-/**
- * The most turns one run of a provider's own program is started with (Standard Mode, `--max-turns`; in use since NEXUS-14 Q1). A new project
- * accepts as many: with a lower bound here, a run the program was allowed to finish would be refused afterwards, its work and its cost lost and the
- * assignment ended (found preparing Q7; the earlier default was 20). Stored projects keep the bound they were made with.
- */
-export const PROGRAM_TURN_LIMIT = 40;
+/** No engineering limit: each is the owner's to set (policy.ts, steptime.ts). */
 export const DEFAULT_CONFIG: ProjectConfig = {
-  maxCorrectionCycles: 2, maxAgentRuns: 20, maxTurnsPerRun: PROGRAM_TURN_LIMIT, maxStepAttempts: 2,
-  // Ten minutes: the default for one program an agent runs, and for one provider run, so that neither is cut short by the
-  // step around it. A real step takes minutes; the 30 s of earlier versions ended every one. Stored projects keep theirs.
-  runTimeoutMs: 10 * 60_000,
+  maxCorrectionCycles: null, maxAgentRuns: null, maxTurnsPerRun: null, maxStepAttempts: null, runTimeoutMs: null, limitsFormat: 2,
 };
 const CONFIG_MIN: Record<keyof ProjectConfig, number> = {
-  maxCorrectionCycles: 0, maxAgentRuns: 1, maxTurnsPerRun: 1, maxStepAttempts: 1, runTimeoutMs: 1,
+  maxCorrectionCycles: 0, maxAgentRuns: 1, maxTurnsPerRun: 1, maxStepAttempts: 1, runTimeoutMs: 1, limitsFormat: 2,
 };
 
 export interface Project { id: string; name: string; workspaceRoot: string; config: ProjectConfig; createdAt: string }
@@ -138,8 +132,8 @@ export class ProjectRegistry {
     const out: ProjectConfig = { ...DEFAULT_CONFIG };
     for (const [k, v] of Object.entries(partial)) {
       if (!Object.hasOwn(CONFIG_MIN, k)) throw invalid(`unknown config key ${k}`);
-      if (typeof v !== "number" || !Number.isInteger(v) || v < CONFIG_MIN[k as keyof ProjectConfig]) throw invalid(`config ${k} is out of range`);
-      out[k as keyof ProjectConfig] = v;
+      if (v !== null && (typeof v !== "number" || !Number.isInteger(v) || v < CONFIG_MIN[k as keyof ProjectConfig])) throw invalid(`config ${k} is out of range`);
+      out[k as keyof ProjectConfig] = v as number;
     }
     return out;
   }

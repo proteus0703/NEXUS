@@ -58,6 +58,16 @@ your browser. It has no runtime packages: everything it loads is in this tree or
   the page, so that stopping is answered meanwhile. Not all long work is: see [security.md](security.md).
 - Tests under `test/` hold several of these rules in place (for example that no adapter module can start a process).
 
+## Sessions and project storage
+
+With Claude Code and Codex, NEXUS records the provider's session identifier for each role of an assignment and resumes it for
+later steps, sending only what is new. A new session, given the whole record, is begun when the role's model, permissions or
+project folder changed, or when the program no longer has the old one. Ollama has no sessions and is given the record each time.
+
+A project in a folder of the owner's keeps NEXUS's working files in `.nexus` inside it (temporary files, package caches, run
+folders), and its delivery folder beside them ([project storage](user-guide/09-project-storage.md)). NEXUS's own records stay
+under `var/` in its own folder.
+
 ## Isolation backends
 
 A program of a run starts only on a backend that is ready and gives every guarantee the policy asks for; there is no falling

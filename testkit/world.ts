@@ -14,7 +14,7 @@ export function world(opts: { path?: string; db?: Db; projectId?: string; root?:
   const now = fixedClock();
   const registry = new ProjectRegistry(db, now);
   const projectId = opts.projectId ?? "P-1";
-  if (!registry.getProject(projectId)) registry.registerProject({ id: projectId, name: projectId, workspaceRoot: opts.root ?? `C:/synthetic/${projectId}`, config: opts.config });
+  if (!registry.getProject(projectId)) registry.registerProject({ id: projectId, name: projectId, workspaceRoot: opts.root ?? `C:/synthetic/${projectId}`, config: { maxCorrectionCycles: 2, ...opts.config } }); // newAssignment's limit, set on the project too
   const snapshot = registry.latestSnapshot(projectId) ?? registry.freezeRequirements(projectId, REQS);
   return { db, now, registry, projectId, snapshot };
 }
@@ -33,6 +33,8 @@ export function fire(w: ReturnType<typeof world>, a: Assignment, ...events: Arra
   let last = a;
   for (const e of events) {
     const [event, extra] = Array.isArray(e) ? e : [e, {}];
+    if (last.state === "VERIFICATION_BRIEFING" && event.startsWith("REVIEW_")) last = applyTransition(w.db, w.now, { projectId: a.projectId, assignmentId: a.id, event: "REVIEW_BRIEFED", actor: ENGINE });
+    if (last.state === "VERIFICATION_BRIEFING" && event.startsWith("REVIEW_")) last = applyTransition(w.db, w.now, { projectId: a.projectId, assignmentId: a.id, event: "REVIEW_BRIEFED", actor: ENGINE });
     const ownerEv = ["REQUIREMENTS_APPROVED", "OWNER_ACCEPTED", "OWNER_REJECTED", "PAUSE", "RESUME", "HALT", "CLEAR_HALT", "RECOVER_RETRY", "UNBLOCK_RETRY", "EXTEND_CORRECTION_LIMIT", "RECOVERY_ACKNOWLEDGED"].includes(event);
     last = applyTransition(w.db, w.now, { projectId: a.projectId, assignmentId: a.id, event, actor: ownerEv ? OWNER : ENGINE, ...(extra as object) });
   }

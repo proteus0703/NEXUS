@@ -15,6 +15,7 @@ owner, in charge of the decisions that matter: the plan, and the final result.
 | [6. Limits, stopping and recovery](06-limits-stopping-recovery.md) | Consumption, pause and halt, interrupted runs, retry, history, archive and restore |
 | [7. Remote access and mobile](07-remote-and-mobile.md) | Another device, a phone-sized screen |
 | [8. Troubleshooting and boundaries](08-troubleshooting.md) | Problems, security boundaries, what is not there |
+| [9. Project storage, delivery and purge](09-project-storage.md) | Where a project's files go, the delivery folder, storage use, purge, what providers keep elsewhere |
 
 ## About the pictures
 
@@ -50,9 +51,11 @@ costs.
   passing tests, and the Reviewer and the Architect ran the plan's verification commands themselves, under a
   [delegation](02-providers.md#permissions). It needed no correction, so it shows nothing about automatic correction, and
   the Architect's decisions on permission requests are not claimed as shown live.
-- **The Delivery section and its instructions** are new and have been exercised with stand-ins only. No live model has yet
-  written delivery instructions, and **Open application** and **Open project folder** have not been tried on a real desktop.
-- **Not run live**: Codex as Implementer or Reviewer, and Ollama as Architect or Implementer. Read
-  [providers.md](../providers.md) before you rely on a provider.
+- **Sessions, project storage, delivery and purge** (26 December 2026, supervised, through the real page in a browser without
+  a window): Claude Code and Codex as Implementer and Reviewer on two small projects, a run interrupted on purpose and each
+  role's conversation continued after the restart, delivery accepted and development files purged on one internal drive. On a
+  second drive only creation and storage figures were tried, and no external drive. **Open application** and **Open project
+  folder** have not been tried on a real desktop.
+- **Not run live**: Ollama as Architect or Implementer. Read [providers.md](../providers.md) before you rely on a provider.
 - Other providers (Google, GitHub Copilot, Azure OpenAI, DeepSeek, OpenRouter, LM Studio, a custom endpoint) are **not
   implemented**. They are listed as such and cannot be chosen.

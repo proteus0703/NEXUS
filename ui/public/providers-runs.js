@@ -653,6 +653,25 @@ export function providerRunsSheet(get, view) {
       ].filter((n) => n !== null) };
     };
 
+    /** What the run's program said it did, and what NEXUS removed after it. @param {RunDetail} d */
+    const reported = (d) => {
+      const a = d.activity;
+      if (!a) return [quiet("No commands or results were kept for this run; only the tool requests above.")];
+      // A run through NEXUS's own tools has none of the program's: the table of tool requests is its record.
+      if (a.calls.length === 0 && a.omitted === 0 && !a.artifacts) return [];
+      const counts = (/** @type {{ pass?: number, fail?: number, skipped?: number } | undefined} */ t) => (t ? [[t.pass, "passed"], [t.fail, "failed"], [t.skipped, "skipped"]].filter(([n]) => n !== undefined).map(([n, w]) => `${n} ${w}`).join(", ") : "");
+      const commands = a.calls.filter((c) => c.command !== undefined);
+      const others = a.calls.filter((c) => c.command === undefined);
+      const left = Object.entries(a.omittedByTool ?? {}).map(([tool, n]) => `${tool} ${n}`).join(", ");
+      return [
+        quiet("Commands and results below are what the provider's program reported about its own tools. NEXUS did not watch them run."),
+        commands.length ? table(`Commands of ${d.run.runId}`, ["#", "Command", "Result", "Tests", "End of output"], commands.map((c) => [String(c.n), `${c.command}${c.commandCut ? " (cut)" : ""}`, c.exit === undefined ? c.result : `${c.result}, exit ${c.exit}`, counts(c.tests), c.output === undefined ? "" : `${c.outputCut ? "(cut) " : ""}${c.output}`])) : quiet("No command was reported."),
+        others.length ? table(`Other tools of ${d.run.runId}`, ["#", "Tool", "On", "Result"], others.map((c) => [String(c.n), c.tool, c.path ?? c.pattern ?? "", c.result])) : null,
+        a.omitted > 0 ? quiet(`${a.omitted} not kept (${left || "not recorded by tool"}).`) : null,
+        a.artifacts ? table(`Generated files NEXUS deleted or kept after ${d.run.runId}, on the ${a.artifacts.authorisedBy}`, ["File", "What happened"], [...a.artifacts.removed.map((f) => [f.path, `deleted (sha256 ${f.sha256.slice(0, 12)})`]), ...a.artifacts.kept.map((f) => [f.path, `kept: ${f.why}`])]) : null,
+      ];
+    };
+
     /** @param {RunDetail} d */
     const did = (d) => el("div", null,
       d.unsettled.length ? table(`Files asked about in ${d.run.runId}: retrying the step keeps them as they are`, ["File"], d.unsettled.map((file) => [file])) : null,
@@ -660,6 +679,8 @@ export function providerRunsSheet(get, view) {
       d.effort ? quiet(`Reasoning effort: ${d.effort.applied ?? "none sent"} (${d.effort.mode === "auto" ? "chosen by NEXUS" : d.effort.mode === "fixed" ? "your fixed setting" : "local model, left as configured"}). ${d.effort.rationale.join("; ")}. No program reports the setting back.`) : null,
       toolRows(d.calls).length ? table(`Tool requests of ${d.run.runId}`, ["Tool", "On", "Outcome", "Refusal"], toolRows(d.calls))
         : quiet("No tool was asked for."),
+      d.continued === null || d.continued === undefined ? null : quiet(d.continued ? "Continued this role's conversation with the provider." : "Began this role's conversation with the provider."),
+      ...reported(d),
       contextRows(d.calls).length ? table(`What the program loaded of its own in ${d.run.runId}`, ["Hook or plug-in", "Times reported"], contextRows(d.calls)) : null,
       expert ? table(`Tokens of ${d.run.runId}`, ["At", "Token", "Why"], d.tokenEvents.map((e) => [stamp(e.at), e.type, e.reason])) : null,
       expert ? facts([["Run", d.run.runId], ["Session", d.run.sessionId], ["Configuration", d.run.configuration], ["Workspace after", d.run.workspaceDigest ?? "not recorded"]]) : null);

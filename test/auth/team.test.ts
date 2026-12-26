@@ -114,6 +114,7 @@ test("one more correction cycle is allowed only with the password, for that requ
   const r = await operationalRig({ env: failingReview });
   await r.signIn();
   const projectId = (await r.post("project-create", { name: "Corrections" })).body.result.projectId;
+  r.env.db.prepare("INSERT INTO meta(key,value) VALUES(?,?)").run(`exec_policy:${projectId}`, JSON.stringify({ maxCorrectionCycles: 2 }));
   const assignmentId = (await r.post("assignments", { projectId, title: "Never passes", requirements: "greet(name) returns a greeting." })).body.result.assignmentId;
   const at = { projectId, assignmentId };
   const binding = async () => {
@@ -125,7 +126,7 @@ test("one more correction cycle is allowed only with the password, for that requ
   const extension = (await binding()).panels.control.approval.binding;
   assert.equal(extension.requestedDecision, "extend_correction_limit");
   const limit = () => r.env.engine.get(projectId, assignmentId)!.maxCorrectionCycles;
-  const before = limit();
+  const before = limit()!;
 
   const body = { ...extension, verdict: "approve" };
   const asked = await r.confirmed("decision", body);

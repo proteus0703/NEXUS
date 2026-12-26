@@ -96,7 +96,7 @@ export class ClaudeCodeAdapter implements AgentAdapter {
 
   async #supervise(req: AgentRequest, proc: AgentProcess, timeoutMs: number, cliSessionId: string): Promise<AgentResponse> {
     const limits = this.#o.policy.limits;
-    const maxSeen = Math.min(req.maxTurns, this.#o.policy.maxTurns) + 1;
+    const maxSeen = Math.min(req.maxTurns ?? this.#o.policy.maxTurns, this.#o.policy.maxTurns) + 1;
     const seen: Seen = { init: false, result: undefined, fatal: undefined, stopped: false, messageIds: new Set(), anonymous: 0, events: 0 };
     const reader = new StreamReader(limits);
 

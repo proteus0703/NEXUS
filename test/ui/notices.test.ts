@@ -210,7 +210,7 @@ test("project settings show each role's step limit and send only what was change
   const { body } = projectSheet(value);
   assert.match(textOf(body), /Time limit for one step/);
   assert.match(textOf(body), /Reviewer\s*2 min, set for this role/);
-  assert.match(textOf(body), /Implementer\s*10 min, set for this project/);
+  assert.match(textOf(body), /Implementer\s*4 h, no time set, so the installation's longest/);
   assert.match(textOf(body), /No limit can pass 4 h/);
   button(body, "Save time limits").click();
   assert.deepEqual(posts, [], "nothing was changed");

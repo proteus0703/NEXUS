@@ -5,6 +5,7 @@
  *
  * They know one application, the built-in greeting test application, and say so for anything else.
  */
+import { simulatedChecks } from "../simulated.ts";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,15 +65,21 @@ async function architect(req: AgentRequest, session: ExecutionSession): Promise<
     };
     return completed(plan);
   }
+  if (req.step === "VERIFICATION_BRIEFING") return completed({ schema: "nexus.review-brief/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId: req.input.candidateId, instructions: "Verify every requirement against what is there." });
   if (req.step !== "ARCHITECT_ASSESSMENT") return blocked(`the architect does not handle ${req.step}`);
   // What was reviewed must still be what is there: the report names the workspace content it was made from.
   const now = `${WORKSPACE}${await session.digestAsync()}`;
-  const same = req.input.report.requirementCoverage.some((c) => c.evidence.some((e) => e.ref === now));
+  // As the Architect would: what the review found against a requirement is unmet, and nothing else is.
+  const review = (req.input as { review?: { verdict?: string; findings?: Array<{ severity: string; requirementIds: string[] }> } | null }).review;
+  const found = new Set(review?.verdict === "fail" ? (review.findings ?? []).filter((f) => f.severity === "blocking").flatMap((f) => f.requirementIds) : []);
+  const current = req.input.report.requirementCoverage.some((c) => c.evidence.some((e) => e.ref === now));
+  const met = (id: string): boolean => current && !found.has(id);
+  const same = current && found.size === 0 && review?.verdict !== "fail";
   const result: VerificationResult = {
     schema: "nexus.verification-result/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId: req.input.candidateId,
     overall: same ? "pass" : "fail",
-    results: req.input.requirements.map((r) => ({ requirementId: r.id, result: same ? "met" as const : "unmet" as const, ...(same ? {} : { cause: "implementation" as const }), evidence: [{ kind: "note" as const, ref: now }] })),
-    ...(req.context.delivery ? { delivery: { result: same ? "met" as const : "unmet" as const, ...(same ? {} : { cause: "implementation" as const }), evidence: [{ kind: "note" as const, ref: now }] } } : {}),
+    results: req.input.requirements.map((r) => ({ requirementId: r.id, result: met(r.id) ? "met" as const : "unmet" as const, ...(met(r.id) ? {} : { cause: "implementation" as const }), evidence: [{ kind: "note" as const, ref: now }] })),
+    ...(req.context.delivery ? { delivery: { result: current ? "met" as const : "unmet" as const, ...(current ? {} : { cause: "implementation" as const }), evidence: [{ kind: "note" as const, ref: now }] } } : {}),
   };
   return completed(result);
 }
@@ -183,7 +190,7 @@ async function reviewer(req: AgentRequest, session: ExecutionSession, headless: 
 
   const review: ReviewFindings = {
     schema: "nexus.review-findings/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId: req.input.candidateId,
-    verdict: findings.length === 0 ? "pass" : "fail", findings,
+    verdict: findings.length === 0 ? "pass" : "fail", findings, checks: simulatedChecks(req.input.requirements, findings),
   };
   return completed(review);
 }

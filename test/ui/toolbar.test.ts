@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { assignmentPrimary, modelFor, projectActions } from "../../ui/public/controls.js";
 import type { Controls } from "../../src/ui/model.ts";
 
-const none: Controls = { start: false, step: false, run: false, pause: false, resume: false, halt: false, clearHalt: false, recover: false, approve: false, reject: false, confirm: false, notes: [] };
+const none: Controls = { start: false, step: false, run: false, pause: false, resume: false, halt: false, clearHalt: false, recover: false, approve: false, reject: false, confirm: false, abandon: false, notes: [] };
 const state = (over: Partial<Parameters<typeof assignmentPrimary>[0]> = {}, controls: Partial<Controls> = {}) =>
   assignmentPrimary({ hasProject: true, hasAssignment: true, archived: false, pendingDecision: null, controls: { ...none, ...controls }, ...over });
 

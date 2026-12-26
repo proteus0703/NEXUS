@@ -138,11 +138,13 @@ function toReview(go: (e: Event, a?: Actor, x?: object) => unknown) {
 test("review failure enters correction and counts the cycle; the limit blocks instead", () => {
   const { go } = setup();
   toReview(go);
-  assert.equal(go("REVIEW_FAILED").correctionCycle, 1);
-  go("CORRECTION_COMPLETED");
-  assert.equal(go("REVIEW_FAILED").correctionCycle, 2);
-  go("CORRECTION_COMPLETED");
-  assert.throws(() => go("REVIEW_FAILED"), (e: unknown) => codeOf(e) === "CORRECTION_LIMIT");
+  go("REVIEW_BRIEFED");
+  go("REVIEW_FAILED");
+  assert.equal(go("ASSESSMENT_CORRECTION").correctionCycle, 1);
+  go("CORRECTION_COMPLETED"); go("REVIEW_BRIEFED"); go("REVIEW_FAILED");
+  assert.equal(go("ASSESSMENT_CORRECTION").correctionCycle, 2);
+  go("CORRECTION_COMPLETED"); go("REVIEW_BRIEFED"); go("REVIEW_FAILED");
+  assert.throws(() => go("ASSESSMENT_CORRECTION"), (e: unknown) => codeOf(e) === "CORRECTION_LIMIT");
   const b = go("CORRECTION_LIMIT_REACHED", ENGINE, { blockReason: "limit" });
   assert.equal(b.state, "BLOCKED");
 });
@@ -150,13 +152,15 @@ test("review failure enters correction and counts the cycle; the limit blocks in
 test("the limit event is refused while correction budget remains", () => {
   const { go } = setup();
   toReview(go);
+  go("REVIEW_BRIEFED"); go("REVIEW_FAILED");
   assert.throws(() => go("CORRECTION_LIMIT_REACHED", ENGINE, { blockReason: "x" }), (e: unknown) => codeOf(e) === "CORRECTION_LIMIT");
 });
 
 test("extending the correction limit grants exactly one more cycle", () => {
   const { go, db, projectId, a } = setup();
   toReview(go);
-  go("REVIEW_FAILED"); go("CORRECTION_COMPLETED"); go("REVIEW_FAILED"); go("CORRECTION_COMPLETED");
+  for (let i = 0; i < 2; i++) { go("REVIEW_BRIEFED"); go("REVIEW_FAILED"); go("ASSESSMENT_CORRECTION"); go("CORRECTION_COMPLETED"); }
+  go("REVIEW_BRIEFED"); go("REVIEW_FAILED");
   go("CORRECTION_LIMIT_REACHED", ENGINE, { blockReason: "limit" });
   const ext = go("EXTEND_CORRECTION_LIMIT", OWNER);
   assert.equal(ext.state, "CORRECTION");

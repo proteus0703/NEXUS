@@ -196,7 +196,7 @@ export function notices(finished, stops, ui) {
     w.cannot ? el("p", { class: "warn", text: w.cannot }) : null,
     el("div", { class: "actions" },
       el("button", { type: "button", class: "primary", text: "Use the finished work", disabled: w.cannot !== null || ui.exclusive, onclick: () => ui.finished?.("take", w.runId) }),
-      el("button", { type: "button", text: "Allow running it again (may be charged again)", disabled: ui.exclusive, onclick: () => ui.finished?.("run-again", w.runId) }))));
+      el("button", { type: "button", text: "Allow running it again (may be charged again)", disabled: ui.exclusive || (w.cannot === null && (w.cannotRunAgain ?? null) !== null), onclick: () => ui.finished?.("run-again", w.runId) }))));
   const why = stops?.length ? [el("div", { class: "notice" }, el("h4", { text: "Why it is stopped" }),
     el("ul", null, ...stops.map((s) => el("li", null, el("span", { text: `${s.what}${s.at ? ` (${stamp(s.at)})` : ""} ` }), el("span", { class: "quiet", text: s.next })))))] : [];
   return [...kept, ...why];

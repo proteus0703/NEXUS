@@ -33,7 +33,7 @@ async function implemented(responses: unknown, hooks: EngineHooks = {}) {
   };
   const engine = new Engine({ db, hooks, authenticator: new SyntheticAuthenticator(), now: fixedClock(),
     agents: [new SimulatedArchitect(AGENTS.architect, {}), implementer, new SimulatedReviewer(AGENTS.reviewer, {})] });
-  engine.registerProject({ id: "P-1", name: "P-1", workspaceRoot: "C:/synthetic/P-1" });
+  engine.registerProject({ id: "P-1", name: "P-1", workspaceRoot: "C:/synthetic/P-1", config: { maxStepAttempts: 1 } });
   engine.freezeRequirements("P-1", REQS);
   const id = engine.createAssignment("P-1", { title: "t", agents: AGENTS }).id;
   engine.start("P-1", id);
@@ -47,7 +47,7 @@ async function implemented(responses: unknown, hooks: EngineHooks = {}) {
 test("Q8: an initial implementation report without findingResponses, or with an empty one, is accepted; one with entries is refused", async () => {
   for (const responses of [undefined, []]) {
     const r = await implemented(responses);
-    assert.deepEqual([r.state, r.run.status], ["INDEPENDENT_REVIEW", "completed"], JSON.stringify(responses));
+    assert.deepEqual([r.state, r.run.status], ["VERIFICATION_BRIEFING", "completed"], JSON.stringify(responses));
     const { report_json } = r.db.prepare("SELECT report_json FROM candidates").get() as { report_json: string };
     assert.deepEqual((JSON.parse(report_json) as { findingResponses?: unknown }).findingResponses, responses, "kept as it was reported");
   }
@@ -90,7 +90,7 @@ test("Q8: the refused run is offered and used without running the Implementer, a
   assert.equal(waiting.ran, false);
   assert.match(waiting.deferred?.reason ?? "", /^COMPLETED_WORK_WAITING/);
 
-  assert.equal(r.engine.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, r.run.id).state, "INDEPENDENT_REVIEW");
+  assert.equal(r.engine.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, r.run.id).state, "VERIFICATION_BRIEFING");
   assert.equal(r.seen.length, 1, "the Implementer was not run again");
   assert.deepEqual(record(), before, "what was sent, what came back and when are unchanged");
   const noted = JSON.parse((r.db.prepare("SELECT value v FROM meta WHERE key=?").get(`run_rejudged:${r.run.id}`) as { v: string }).v) as { refused: string };

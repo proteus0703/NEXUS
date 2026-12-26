@@ -16,7 +16,7 @@ test("a completed envelope hands over the inner document unmodified (same refere
 test("blocked and failed envelopes need a reason and carry no document", () => {
   assert.deepEqual(interpretStructuredOutput(env({ outcome: "blocked", reason: "needs a decision" })), { kind: "blocked", reason: "needs a decision" });
   assert.deepEqual(interpretStructuredOutput(env({ outcome: "failed", reason: "cannot compile" })), { kind: "failed", reason: "cannot compile" });
-  for (const bad of [{ outcome: "blocked" }, { outcome: "failed", reason: "" }, { outcome: "failed", reason: "x".repeat(501) }, { outcome: "blocked", reason: "r", output: {} }, { outcome: "failed", reason: 3 }]) {
+  for (const bad of [{ outcome: "blocked" }, { outcome: "failed", reason: "" }, { outcome: "blocked", reason: "r", output: {} }, { outcome: "failed", reason: 3 }]) {
     assert.equal(interpretStructuredOutput(env(bad)).kind, "invalid-envelope", JSON.stringify(bad).slice(0, 50));
   }
 });

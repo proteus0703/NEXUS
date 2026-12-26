@@ -19,7 +19,7 @@ export interface Q0Report {
   ok: boolean; problems: string[]; executable: "claude"; cwd: string; args: string[]; flags: FlagRow[];
   environment: { passedNames: string[]; removedNames: string[]; settingsFolder: "the program's own (not redirected)" };
   rules: { allowed: string[]; denied: string[]; tools: string[] }; permissionMode: { approved: string; passed: string };
-  limits: { maxTurns: number; maxBudgetUsd: number; timeoutMs: number }; unverified: string[];
+  limits: { maxTurns?: number; maxBudgetUsd: number; timeoutMs: number }; unverified: string[];
 }
 
 const after = (args: string[], flag: string): string[] => { const i = args.indexOf(flag); return i < 0 ? [] : (args[i + 1] ?? "").split(","); };
@@ -31,7 +31,7 @@ export function q0Report(c: Connection, role: "implementer" | "reviewer", worksp
   if (effort === undefined) problems.push(`the reasoning setting is ${c.effort ?? "not set"}: NEXUS passes a fixed one`);
   const policy = standardPolicy(workspaceRoot, {
     model: c.model, allowedTools: nativeRulesFor(c.nativeTools ?? [], role), permissionMode: c.permissionMode ?? "dontAsk", permissionPromptTool: null,
-    ...(effort ? { effort } : {}), limits: DEFAULT_LIMITS, maxTurns: 40, maxBudgetUsd: Math.min(5, c.limits?.maxCostUsdEstimate ?? 5),
+    ...(effort ? { effort } : {}), limits: DEFAULT_LIMITS, maxBudgetUsd: Math.min(5, c.limits?.maxCostUsdEstimate ?? 5),
   });
   const checked = validateNativePolicy(policy);
   if (!checked.ok) problems.push(...checked.errors.map((e) => `${e.code}: ${e.message}`));
@@ -52,7 +52,7 @@ export function q0Report(c: Connection, role: "implementer" | "reviewer", worksp
     environment: { passedNames: passed, removedNames: removed, settingsFolder: "the program's own (not redirected)" },
     rules: { allowed: after(args, "--allowedTools"), denied: after(args, "--disallowedTools"), tools: after(args, "--tools") },
     permissionMode: { approved: c.permissionMode ?? "none", passed: modeIdx >= 0 ? args[modeIdx + 1]! : "none" },
-    limits: { maxTurns: policy.maxTurns, maxBudgetUsd: policy.maxBudgetUsd, timeoutMs: policy.timeoutMs }, unverified: [...NATIVE_UNVERIFIED_FLAGS],
+    limits: { ...(policy.maxTurns === undefined ? {} : { maxTurns: policy.maxTurns }), maxBudgetUsd: policy.maxBudgetUsd, timeoutMs: policy.timeoutMs }, unverified: [...NATIVE_UNVERIFIED_FLAGS],
   };
 }
 
@@ -60,7 +60,7 @@ export function renderQ0(r: Q0Report): string {
   const out = ["NEXUS-14 Q0: what NEXUS would start (offline; nothing is started)", ""];
   out.push(`executable: ${r.executable}   working folder: ${r.cwd}`, `permission mode: approved ${r.permissionMode.approved}, passed ${r.permissionMode.passed}`);
   out.push(`built-in tools that exist: ${r.rules.tools.join(", ") || "none"}`, `allowed rules: ${r.rules.allowed.join(", ")}`, `denied rules: ${r.rules.denied.join(", ") || "none"}`);
-  out.push(`limits: ${r.limits.maxTurns} turns, USD ${r.limits.maxBudgetUsd}, ${r.limits.timeoutMs} ms`, "");
+  out.push(`limits: ${r.limits.maxTurns === undefined ? "no turn limit" : `${r.limits.maxTurns} turns`}, USD ${r.limits.maxBudgetUsd}, ${r.limits.timeoutMs} ms`, "");
   out.push("flags (the task goes to standard input, never here):");
   for (const f of r.flags) out.push(`  ${f.flag}${f.value === null ? "" : ` ${f.value.length > 60 ? `${f.value.slice(0, 57)}...` : f.value}`}   ${f.inHelp === null ? "(help not given)" : f.inHelp ? "in the installed help" : "NOT in the installed help"}${f.note ? `: ${f.note}` : ""}`);
   out.push("", `environment set by NEXUS: ${Object.entries(NATIVE_FIXED_ENV).map(([k, v]) => `${k}=${v}`).join(", ")} (documented; its effect is shown by a run's start report)`);

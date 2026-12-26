@@ -11,7 +11,9 @@ import type { ResourcePolicy } from "./types.ts";
 
 export const DEFAULT_LIMITS: Readonly<ResourcePolicy> = Object.freeze({
   memoryMb: 1024, cpuPercent: 80, processes: 16, durationMs: 10 * 60_000, outputBytes: 16 * 1024 * 1024, diskMb: 256,
-  concurrentProjects: 8, concurrentAgents: 16, browserInstances: 4, agentTurns: 200, assignmentMinutes: 1440, correctionCycles: 5,
+  concurrentProjects: 8, concurrentAgents: 16, browserInstances: 4,
+  // Engineering limits on an assignment: none unless the owner sets one. What a program may use of the computer is limited above.
+  agentTurns: Number.POSITIVE_INFINITY, assignmentMinutes: Number.POSITIVE_INFINITY, correctionCycles: Number.POSITIVE_INFINITY,
 });
 
 /** What each limit may be set to. The lower bounds keep a Node program able to start at all. */

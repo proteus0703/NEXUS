@@ -70,7 +70,7 @@ export function* renderReport(model: PackageModel, pictures: ReadonlyMap<string,
 
   for (const a of model.assignments) {
     h2(`Assignment ${a.id}: ${a.title}`);
-    out.push(table(["State", "Created", "Last changed", "Correction cycles", "Agent runs"], [[a.state, t(a.createdAt), t(a.updatedAt), `${a.correctionCycle} of ${a.maxCorrectionCycles}`, a.runCount]]));
+    out.push(table(["State", "Created", "Last changed", "Correction cycles", "Agent runs"], [[a.state, t(a.createdAt), t(a.updatedAt), a.maxCorrectionCycles === null ? `${a.correctionCycle}` : `${a.correctionCycle} of ${a.maxCorrectionCycles}`, a.runCount]]));
 
     h3("Plan (architect)");
     if (a.plan) {
@@ -103,9 +103,9 @@ export function* renderReport(model: PackageModel, pictures: ReadonlyMap<string,
     out.push(table(["Cycle", "From", "To", "Status", "Application files", "Responses", "By"], a.corrections.map((c) => [c.cycle, c.fromCandidate, c.resultingCandidate ?? "none", c.status, c.resultingCandidate === null ? "-" : c.instructionsOnly ? "No application files changed (delivery instructions only)" : "changed", c.responses.map((r) => `${r.findingId} ${r.response}: ${r.rationale}`).join("\n"), sim(c.simulated)])));
 
     h3("Architect assessment");
-    out.push(table(["At", "Candidate", "Overall", "Results and evidence", "Delivery instructions", "Rejection reasons", "For the owner to decide", "By"], a.assessments.map((x) => [t(x.at), x.candidateId, x.overall,
+    out.push(table(["At", "Candidate", "Overall", "Results and evidence", "Delivery instructions", "Rejection reasons", "For the owner to decide", "Why the Reviewer's failure was passed", "What had advanced", "By"], a.assessments.map((x) => [t(x.at), x.candidateId, x.overall,
       x.results.map((r) => `${r.requirementId}: ${r.result}\n${refs(r.evidence)}`).join("\n"),
-      x.delivery ? `${x.delivery.result}\n${refs(x.delivery.evidence)}` : "not judged", x.delivery?.rejectionReasons.join("\n") || "-", x.ownerDecision ?? "-", sim(x.simulated)])));
+      x.delivery ? `${x.delivery.result}\n${refs(x.delivery.evidence)}` : "not judged", x.delivery?.rejectionReasons.join("\n") || "-", x.ownerDecision ?? "-", x.reviewDisagreement ?? "-", x.progress ?? "-", sim(x.simulated)])));
 
     if (a.permissions.length > 0) {
       h3("Permission requests");

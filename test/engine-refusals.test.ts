@@ -49,7 +49,7 @@ test("refused starts are not counted against the run bound, so they cannot fail 
     answer(r.engine, "P-1", r.id);
   }
   const done = await r.engine.step("P-1", r.id);
-  assert.equal(done.assignment.state, "INDEPENDENT_REVIEW", done.assignment.blockReason ?? "");
+  assert.equal(done.assignment.state, "VERIFICATION_BRIEFING", done.assignment.blockReason ?? "");
   assert.equal(done.assignment.runCount, before + 1);
   r.db.close();
 });
@@ -62,7 +62,7 @@ test("refused starts use up no run or budget limit of the workspace or the proje
   }
   const done = await r.engine.step("P-1", r.id);
   assert.equal(done.deferred, undefined, done.deferred?.reason);
-  assert.equal(done.assignment.state, "INDEPENDENT_REVIEW");
+  assert.equal(done.assignment.state, "VERIFICATION_BRIEFING");
   r.db.close();
 });
 
@@ -73,7 +73,7 @@ test("an answer that shows work was done is counted, whatever it says about itse
     const a = await r.engine.runToWait("P-1", r.id);
     assert.equal(a.runCount, before + 1, JSON.stringify(response));
     answer(r.engine, "P-1", r.id);
-    assert.equal((await r.engine.runToWait("P-1", r.id)).state, "FAILED", "two attempts were used");
+    assert.equal((await r.engine.runToWait("P-1", r.id)).state, "BLOCKED", "two attempts were used: the owner is asked");
     r.db.close();
   }
 });

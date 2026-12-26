@@ -141,5 +141,5 @@ test("the CLI-side JSON schemas mirror the NEXUS document keys", () => {
   for (const k of impl.properties.output.required) assert.ok(keys.includes(k), k);
   assert.equal(impl.properties.output.additionalProperties, false);
   const rev = jsonSchemaFor("reviewer") as { properties: { output: { required: string[]; properties: Record<string, unknown> } } };
-  assert.deepEqual(Object.keys(rev.properties.output.properties).sort(), Object.keys(syntheticReview()).sort());
+  assert.deepEqual(Object.keys(rev.properties.output.properties).sort(), [...Object.keys(syntheticReview()), "checks", "notPerformed"].sort());
 });

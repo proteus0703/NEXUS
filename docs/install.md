@@ -3,6 +3,17 @@
 There is no installer. NEXUS runs from its folder. The short, numbered form of these steps is in the
 [user guide](user-guide/01-getting-started.md#install-step-by-step).
 
+## From a release archive
+
+1. Download `NEXUS-v<version>-windows.zip` and `NEXUS-v<version>-windows.zip.sha256` from the release.
+2. Run `certutil -hashfile NEXUS-v<version>-windows.zip SHA256` and compare it with the value in the second file. A match
+   shows the archive is the one published, not who published it: the files are not signed.
+3. Unpack it inside your user profile. It makes one folder, `NEXUS-v<version>`.
+4. Follow [Get it running](#get-it-running). The `runtime` folder goes beside `NEXUS-v<version>`, not inside it.
+
+A later release is a new folder: see [A different version of NEXUS](#a-different-version-of-nexus-and-going-back) before you
+move your records into it.
+
 ## Supported environments
 
 | Environment | State |
@@ -231,7 +242,7 @@ one renderer "Not Sandboxed". `qualify` does not address that case.
 
 The same sequence behaved the same way in a later run of a publication copy (Chrome for Testing 159.0.8154.112) in a clean
 folder on an existing Windows 11 installation, where NEXUS had been run before. That was not a fresh Windows, and its test
-suite had intermittent failures ([known limitations](../README.md#known-limitations)).
+suite had intermittent failures ([known limitations](release-notes.md#known-limitations)).
 
 On Windows the browser is started in a job with memory, processor and process caps. Chrome for Testing 159 ran inside it on
 one computer, with its own sandbox working there; see "Qualifying the browser" above for what that depended on, and [troubleshooting.md](troubleshooting.md) if

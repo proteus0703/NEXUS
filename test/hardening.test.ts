@@ -94,10 +94,11 @@ test("schema guard ignores inherited names and flags broader approval-like keys"
   const base = reviewFindings();
   for (const k of ["constructor", "toString", "hasOwnProperty", "valueOf"]) {
     const v = validate("reviewFindings", { ...base, [k]: "x" });
-    assert.equal(v.ok, false, k);
+    assert.equal(v.ok && !Object.hasOwn(v.value as object, k), true, `${k}: left out of the document`);
   }
   const own = JSON.parse(JSON.stringify(base).replace(/}$/, ',"__proto__":{"x":1}}'));
-  assert.equal(validate("reviewFindings", own).ok, false);
+  const kept = validate("reviewFindings", own);
+  assert.equal(kept.ok && !("x" in (kept.value as object)), true, "nothing is taken over from it");
   for (const k of ["approvedBy", "isApproved", "owner_approved", "accepted_by", "signOff", "decisionMade"]) {
     const v = validate("reviewFindings", { ...base, [k]: true });
     assert.equal(v.ok, false);

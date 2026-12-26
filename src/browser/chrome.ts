@@ -158,7 +158,7 @@ export function createChromeLauncher(launcher: ChromeLauncherOptions): (opts: Ch
         if (missing !== null) throw new NexusError("BROWSER_FAILED", missing);
       }
       if (opts.signal?.aborted) throw cancelled();
-      places = checkPlaces(opts.executionRoot, opts.profileDir, opts.evidenceDir);
+      places = checkPlaces(opts.executionRoot, opts.profileDir, opts.evidenceDir, opts.profileRoot);
       lock = createProfile(places);
     } catch (e) {
       uncount();

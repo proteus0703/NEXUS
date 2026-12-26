@@ -162,14 +162,14 @@ test("recovery is idempotent and creates exactly one request per interrupted run
   assert.equal(r2.engine.approvals.listRequests(r2.projectId, a.id).filter((q) => q.requestedDecision === "acknowledge_interrupted_run").length, 1);
 });
 
-test("an acknowledged interrupted step that had used all its attempts fails instead of looping", async () => {
+test("an acknowledged interrupted step that had used all its attempts runs once more on the owner's word, and ends nothing", async () => {
   const { r2, a } = await crashed("pause", { maxStepAttempts: 1 });
   r2.engine.recover();
   answer(r2.engine, r2.projectId, a.id);
   r2.engine.resume(SYNTHETIC_OWNER, r2.projectId, a.id);
   const out = await r2.engine.step(r2.projectId, a.id);
-  assert.equal(out.assignment.state, "FAILED");
-  assert.equal(r2.implementer.calls, 0);
+  assert.notEqual(out.assignment.state, "FAILED");
+  assert.equal(r2.implementer.calls, 1, "resuming is the owner's decision to run it, and it is one run");
 });
 
 test("the acknowledgement is bound: wrong decision name, unknown run, or no interrupted run are all refused", async () => {

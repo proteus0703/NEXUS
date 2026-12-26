@@ -21,9 +21,11 @@ export const MANDATORY_DENY: readonly string[] = ["Bash", "PowerShell", "WebFetc
 export const TRIAL_TOOLS: readonly string[] = ["Read", "Write", "Edit", "Glob", "Grep"];
 
 export const POLICY_CAPS = { maxTurns: 30, minTimeoutMs: 1_000, maxTimeoutMs: 30 * 60_000, maxBudgetUsd: 5 } as const;
-export const LIMIT_CAPS: Record<keyof StreamLimits, number> = {
+export const LIMIT_CAPS: Required<StreamLimits> = {
   maxLineBytes: 4 * 1024 * 1024, maxEvents: 100_000, maxTotalBytes: 64 * 1024 * 1024, maxOutputBytes: 4 * 1024 * 1024, maxPromptChars: 1_000_000,
 };
+/** A role's run: only what one message or one prompt may be, which is what can be held in memory. How long it goes on is the program's matter. */
+export const NATIVE_STREAM_LIMITS: StreamLimits = Object.freeze({ maxLineBytes: LIMIT_CAPS.maxLineBytes, maxOutputBytes: LIMIT_CAPS.maxOutputBytes, maxPromptChars: LIMIT_CAPS.maxPromptChars });
 export const DEFAULT_LIMITS: StreamLimits = { maxLineBytes: 1024 * 1024, maxEvents: 5_000, maxTotalBytes: 8 * 1024 * 1024, maxOutputBytes: 256 * 1024, maxPromptChars: 200_000 };
 
 /** Names copied from the runner's environment into the child: what a CLI needs to start, and nothing credential-like. */

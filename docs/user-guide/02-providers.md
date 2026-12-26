@@ -75,7 +75,9 @@ does and does not protect. Read it.
 2. **Give consent**.
 
 Consent holds for the connection exactly as it is, also after a restart, until you take it back or change the connection. It
-asks for no number of runs and no end date: how much may run is set by the [limits](06-limits-stopping-recovery.md). A
+asks for no number of runs and no end date: how much may run is set by the [limits](06-limits-stopping-recovery.md). Each
+candidate takes two Architect runs, the instructions to the Reviewer and the assessment, so a consent that has a number of
+runs is used up sooner than before. A
 consent given by an earlier version keeps the end and the number of runs it was given with.
 
 ![All three roles configured](images/roles-configured.png)
@@ -120,8 +122,7 @@ A role configured from its panel gets the rights that suit it:
     decision against what you delegate at that moment, and the Implementer continues with what was allowed. That is one more
     Architect run and one more Implementer run, and they count against your limits.
   - A refused command goes to the Architect between runs, who may tell the Implementer how to go on within what you
-    delegated. The instruction allows nothing: each step is checked like any other. At most two such decisions are made per
-    correction cycle.
+    delegated. The instruction allows nothing: each step is checked like any other.
   - What needs more than you delegated is refused while you are away and then put to you. Tick what to allow, or approve the
     retry to go on without it. What you go on without is refused from then on, until you delegate again.
   - It ends when you take it back, stop or pause work, or change the plan, requirements, provider or project folder.
@@ -136,13 +137,12 @@ A role configured from its panel gets the rights that suit it:
   delegation: setting things back revives nothing, you delegate again.
 
   **A review or assessment is of the folder as the Implementer left it.** Where the files differ when it ends, nothing of it
-  is accepted, the files that differ are named, and it is done again when you retry. NEXUS removes nothing: a test run that
-  leaves coverage or cache files in the project folder has to be cleaned up by you. A change put back before the run ends,
+  is accepted, the files that differ are named, and it is done again when you retry. A test run that leaves coverage or cache
+  files has to be cleaned up by you unless they are in a folder you named under [Generated files](#generated-files). A change put back before the run ends,
   or a change outside the folder, is not seen.
 
   **What the provider's own program refuses** (its deny rules and built-in checks) stays refused. Claude Code lists such
-  refusals when a run ends; under a delegation the Architect is asked once how the work goes on without the command, within
-  the same limit of two decisions per cycle. Codex lists none, so its refusals appear only in the report.
+  refusals when a run ends; under a delegation the Architect is asked once how the work goes on without the command. Codex lists none, so its refusals appear only in the report.
 
   Writing files is not delegated: the connection's own Edit and Write tools do that. `grep -r` is not allowed (the Grep tool
   searches), and a command that would wait for input or names a Windows device is refused.
@@ -167,6 +167,51 @@ A role configured from its panel gets the rights that suit it:
 - **An Ollama model** has NEXUS's file tools only and cannot run programs.
 
 Everything a provider reports doing is recorded with the run, under **Provider runs**.
+
+## Generated files
+
+Tests and builds can leave files in the project folder, and a file outside the approved plan blocks the step, ignored by
+git or not. NEXUS never stops watching any folder.
+
+- **Name folders** under **Project settings → Generated files** (for example `coverage` or `var/jobhost`). NEXUS deletes a
+  file by itself only when all of this holds: it is in one of those folders, it is new in that run, it lies outside the
+  plan, no file tool wrote it, and a command that ran says it writes it, by redirecting into it (`>`, `>>`, `tee`) or
+  naming it as output (`--out`, `--output`, `--outfile`, `--out-file`, `--test-reporter-destination`). A file that merely
+  appeared while a command ran could be anybody's, yours included, so it is kept. Most programs that build or test do not
+  name their files this way: expect to delete what they leave yourself. Nothing is named by default.
+- **Delete what a blocked step left.** The blocked assignment lists the files that did not exist before and appeared during its runs, with
+  **Delete these files**. A file that existed before is never offered. The confirmation shows each path and the start of
+  its digest, at most twenty at a time. A finished report that was refused only for those files can then be used directly
+  with **Use the finished work**, without approving a retry and without doing the work again. The run stays recorded as it
+  ended, and using its report is recorded as an event of its own.
+
+Changing the folders and deleting files take your password every time, in either confirmation mode. Just before each file
+is deleted NEXUS checks again that it and every folder leading to it are the same ones it examined, with no link among
+them. A program still running on this computer could change something in the instant after that check; NEXUS does not
+prevent it.
+
+In a project folder of your own, the providers' programs are given `.nexus\temp` inside the project for temporary files
+([project storage](09-project-storage.md)).
+
+## What each role is handed
+
+The Reviewer gets the report together with what is on record of how the candidate was made: the files that changed, the
+permission requests, security events, the earlier findings with the Implementer's answers, and the tools the provider's
+program says it used, with commands, outcomes and test counts where it reported them. A new review has to say of every
+requirement whether it is met, unmet or unverified, how that was checked and where; a review without this, or whose checks
+contradict its findings or verdict, is refused. Reviews recorded by earlier versions are shown as having none. The
+assessing Architect gets the same record for the review too.
+
+Two sources are kept apart. **What NEXUS recorded** it saw itself. **What the program reported** is its own account of its
+own tools: NEXUS did not watch them run. A command with no reported result has none, and nothing missing shows that
+something did not happen. File contents are not kept and credentials NEXUS recognises are hidden.
+
+Every call is kept, with its command and output whole, and a handover carries all of it for the runs that made the
+candidate and for its reviews, with where the project is on this computer left out. One request can only carry so much:
+where the record would not fit, the longest recorded outputs are shortened in the request, each saying how much is left
+out, and the record keeps the whole text. **Provider runs → Show what it did** and the evidence package hold everything
+that was kept, under the same references; a provider cannot fetch from them. Runs made by earlier versions may have been
+cut, or have tool names and counts only.
 
 ## Revocation
 

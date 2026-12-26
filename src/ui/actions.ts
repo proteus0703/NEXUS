@@ -25,6 +25,8 @@ import { isWithin, samePath } from "../execution/paths.ts";
 import { blueprintProblem, readBlueprint, saveBlueprint, summariseBlueprint, type BlueprintSummary } from "../runner/blueprint.ts";
 import { isAgentStep } from "../workflow.ts";
 import { deliveryView, entryPath } from "./delivery.ts";
+import { removalRequest } from "../runner/artifacts.ts";
+import { PURGE_KEEPS, freeAt, purgeRequest, sum } from "../runner/storage.ts";
 import { openOnDesktop } from "../execution/process.ts";
 import { GREETING_REQUIREMENTS, NOT_IN_APPLICATION, type ExecutionService, type RoleChange } from "../execution/service.ts";
 import { clearProviderRoles, providerRole, type ProviderService } from "../runner/service.ts";
@@ -34,10 +36,10 @@ import { configurationDigest } from "../capabilities/connection.ts";
 export type Body = Record<string, unknown>;
 export const ROUTES = [
   "assignments", "assignment-revise", "start", "step", "run", "pause", "resume", "halt", "clear-halt", "decision", "confirm", "recover", "preferences",
-  "completed-work-take", "completed-work-run-again", "time-limits", "assignment-unattended", "assignment-correct", "assignment-delegate", "assignment-allow-escalated",
+  "completed-work-take", "completed-work-run-again", "time-limits", "execution-policy", "assignment-recover", "artifact-folders", "remove-generated-files", "assignment-unattended", "assignment-correct", "assignment-delegate", "assignment-allow-escalated",
   "project-create", "project-rename", "project-archive", "project-settings", "project-continue", "project-pause", "project-resume", "project-halt", "project-clear-halt",
   "pause-all", "resume-all", "team", "preset-apply", "preset-save", "preset-remove", "connection-test", "connection-save", "connection-remove", "limits",
-  "host-folders", "project-blueprint", "blueprint-summary", "delivery-open",
+  "host-folders", "project-blueprint", "blueprint-summary", "delivery-open", "project-storage", "project-deliver", "project-purge",
   "execution-role", "execution-workspace", "execution-visible", "execution-stop", "execution-limits", "execution-switch-resolve",
   "provider-check", "provider-approval-request", "provider-approval-confirm", "provider-approval-revoke", "provider-live-authorise", "provider-consent", "provider-consent-withdraw", "provider-discover", "onboarding-scan", "provider-role", "provider-role-configure", "provider-program-location",
   "provider-connection-save", "provider-connection-remove", "provider-cost-reconcile", "provider-prompt-answer", "keep-awake", "effort-settings", "effort-escalate",
@@ -170,6 +172,8 @@ export class UiActions {
       }
       case "clear-halt": e.clearHalt(cred); return { halted: false };
       case "decision": {
+        // LQ-2: an unfinished assignment that nothing is asked about is ended by the same rejection, under the same password.
+        if (b.requestId === undefined && b.verdict === "reject") return { outcome: "applied", verdict: "reject", state: e.abandon(cred, text(b, "projectId"), text(b, "assignmentId")).state };
         const binding = this.#binding(b);
         const verdict = b.verdict;
         if (verdict !== "approve" && verdict !== "reject") throw new NexusError("INVALID_DECISION", "verdict must be approve or reject");
@@ -180,6 +184,7 @@ export class UiActions {
         }
         this.#confirmations.delete(binding.requestId);
         if (verdict === "approve") this.#progress(binding.projectId, binding.assignmentId);
+        await this.#delivering(binding.projectId, binding.assignmentId, r.assignment.state);
         return { outcome: "applied", verdict: r.verdict, state: r.assignment.state };
       }
       case "confirm": {
@@ -189,6 +194,7 @@ export class UiActions {
         const r = e.approvals.confirmDecision(cred, { ...binding, token });
         this.#confirmations.delete(binding.requestId);
         this.#progress(binding.projectId, binding.assignmentId);
+        await this.#delivering(binding.projectId, binding.assignmentId, r.outcome === "applied" ? r.assignment.state : null);
         return { outcome: "applied", state: r.outcome === "applied" ? r.assignment.state : null };
       }
       case "recover": return { recovered: e.recover() };
@@ -260,15 +266,51 @@ export class UiActions {
         e.setTimeLimits(cred, this.#project(projectId), change);
         return { saved: true };
       }
+      // How far an assignment is carried before the owner is asked (policy.ts).
+      case "execution-policy": {
+        const { projectId, ...change } = b;
+        const policy = e.setExecutionPolicy(cred, this.#project(projectId), change);
+        this.#scheduler.reconsider();
+        return { policy };
+      }
+      case "assignment-recover": {
+        const projectId = this.#project(b.projectId);
+        const assignmentId = text(b, "assignmentId", 80);
+        this.#assertNotArchived(projectId);
+        const state = e.recoverFromLimit(cred, projectId, assignmentId).state;
+        this.#scheduler.reconsider();
+        this.#progress(projectId, assignmentId);
+        return { state };
+      }
+      // Where generated files may be removed after a run (runner/artifacts.ts).
+      case "artifact-folders": {
+        const projectId = this.#project(b.projectId);
+        const choice = { phase: "generated-file folders changed", projectId, assignmentId: null, claimed: { folders: b.folders }, stepUp: "files.cleanup-authority" };
+        return { folders: e.approvals.ownerChoice(cred, choice, () => e.setArtifactFolders(cred, projectId, b.folders)) };
+      }
+      case "remove-generated-files": {
+        const projectId = this.#project(b.projectId);
+        const assignmentId = text(b, "assignmentId", 80);
+        this.#assertNotArchived(projectId);
+        const files = removalRequest(b.files);
+        const choice = { phase: "files deleted", projectId, assignmentId, claimed: { files }, stepUp: "files.delete" };
+        const done = e.approvals.ownerChoice(cred, choice, () => this.#standIn().removeLeftovers(cred, projectId, assignmentId, files));
+        this.#progress(projectId, assignmentId);
+        return done;
+      }
       case "preferences": return { preferences: writePreferences(this.#db, b) };
       case "project-create": return this.#folderTurn(() => this.#createProject(b, cred));
       // What a Browse dialog shows: the names of the folders in one folder of the computer NEXUS runs on. Read-only; nothing is chosen by it.
-      case "host-folders": return { listing: listFolders(b.path) };
+      case "host-folders": return { listing: listFolders(b.path), freeBytes: freeAt(b.path) };
       case "project-blueprint": return this.#folderTurn(() => this.#blueprint(b));
       case "blueprint-summary": return this.#blueprintSummary(b);
       case "project-rename": return { name: e.registry.renameProject(text(b, "projectId"), refuseSecret(text(b, "name", 80), "the project name")).name };
       case "project-archive": return this.#archive(b);
       case "delivery-open": return this.#openDelivery(b);
+      // What a project takes up on the disk, and the same for every project together. Read-only.
+      case "project-storage": return this.#storage(this.#project(b.projectId));
+      case "project-deliver": return { delivered: await this.#folderTurn(() => this.#deliver(this.#project(b.projectId), text(b, "assignmentId", 80))) };
+      case "project-purge": return this.#folderTurn(() => this.#purge(this.#project(b.projectId), b, cred));
       case "project-settings": {
         const { projectId, ...patch } = b;
         const id = this.#project(projectId);
@@ -611,7 +653,66 @@ export class UiActions {
       execution.removeWorkspace(id);
       throw e;
     }
+    execution.reserveDelivery(id, this.#engine.registry.requireProject(id).name);
     return { workspace: root };
+  }
+
+  /** Builds the delivery folder of an accepted assignment (runner/storage.ts); null where there is nothing to build one from. */
+  async #deliver(projectId: string, assignmentId: string): Promise<unknown> {
+    const history = this.#engine.history(projectId, assignmentId);
+    const candidate = history?.candidates.find((c) => c.id === history.assignment.currentCandidateId);
+    if (history?.assignment.state !== "ACCEPTED" || !candidate) throw new NexusError("DELIVERY_NOT_ACCEPTED", "only accepted work is put in the delivery folder");
+    // What was verified is the folder as the Architect's last assessment of this candidate, or the run that made it, left it.
+    const judged = history.runs.filter((r) => r.step === "ARCHITECT_ASSESSMENT" && r.status === "completed").at(-1);
+    const unchanged = (): boolean => [judged?.id, candidate.runId].some((run) => run !== undefined && this.#providers?.workspaceAsLeftBy(projectId, run, true) === true);
+    return this.#execution === undefined ? null : this.#execution.deliver(projectId, this.#engine.registry.requireProject(projectId).name, { assignmentId, candidateId: candidate.id, unchanged });
+  }
+
+  /** After the owner's acceptance. A delivery that cannot be built is recorded and shown; the acceptance stands either way. */
+  async #delivering(projectId: string, assignmentId: string, state: string | null): Promise<void> {
+    if (state !== "ACCEPTED") return;
+    try { await this.#folderTurn(() => this.#deliver(projectId, assignmentId)); }
+    catch { /* the folder can be built again from project storage */ }
+  }
+
+  async #storage(projectId: string): Promise<unknown> {
+    const execution = this.#execution;
+    if (execution === undefined) return { storage: null, delivered: null, purge: null, projects: [] };
+    const all = this.#engine.registry.listProjects();
+    const projects = [];
+    for (const p of all) {
+      const report = await execution.storage(p.id, p.name);
+      if (report !== null) projects.push({ projectId: p.id, name: p.name, total: report.total });
+    }
+    const storage = await execution.storage(projectId, this.#engine.registry.requireProject(projectId).name);
+    let plan = null;
+    if (storage !== null && this.#finished(projectId)) {
+      try { plan = { files: await execution.purgePlan(projectId), keeps: PURGE_KEEPS }; } catch { /* not now */ }
+    }
+    // Accepted before there was a delivery folder, or one that failed: this is what one would be built from.
+    const accepted = this.#engine.listAssignments(projectId).filter((a) => a.state === "ACCEPTED").at(-1)?.id ?? null;
+    return { storage, delivered: execution.delivered(projectId), accepted, purge: plan, projects, allProjects: sum(projects.map((p) => p.total)) };
+  }
+
+  /** Every assignment of the project has ended, and there is at least one: nothing is active or waiting to be taken up again. */
+  #finished(projectId: string): boolean {
+    const all = this.#engine.listAssignments(projectId);
+    return all.length > 0 && all.every((a) => a.state === "ACCEPTED" || a.state === "REJECTED");
+  }
+
+  async #purge(projectId: string, b: Body, cred: unknown): Promise<unknown> {
+    const execution = this.#local();
+    if (!this.#finished(projectId)) throw new NexusError("PROJECT_NOT_COMPLETE", "development files are purged once every assignment of the project is accepted or rejected");
+    const files = purgeRequest(b.files);
+    const approvals = this.#engine.approvals;
+    // Under the same password as deleting files. What is recorded here is that it was asked for; what became of it is recorded after.
+    approvals.ownerChoice(cred, { phase: "purge of development files confirmed", projectId, assignmentId: null, claimed: { files }, stepUp: "files.delete" }, () => undefined);
+    // Exactly what was shown is what is removed: a list that has changed since is shown again, not acted on.
+    if (JSON.stringify(files) !== JSON.stringify(await execution.purgePlan(projectId))) throw new NexusError("PURGE_CHANGED", "what would be removed has changed; look at it again before purging");
+    const done = await execution.purge(projectId);
+    const phase = done.kept.length ? "development files purge incomplete" : "development files purged";
+    approvals.ownerChoice(cred, { phase, projectId, assignmentId: null, claimed: { ...done }, stepUp: null }, () => undefined);
+    return done;
   }
 
   /** The project folder, or the delivered page, of one assignment with finished work. What is opened is taken from the record, never from the request. */
@@ -684,6 +785,7 @@ export class UiActions {
       execution?.host.unregisterWorkspace(id);
       throw e;
     }
+    execution?.reserveDelivery(id, name);
     giveDefaultTeam(this.#db, id);
     if (blueprint !== null) saveBlueprint(this.#db, id, blueprint);
     // The application writes down only what the owner wrote: a project given no requirements has none, and each assignment says its own. The

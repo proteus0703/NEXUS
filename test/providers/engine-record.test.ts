@@ -51,7 +51,8 @@ async function upTo(w: World, step: "architecture" | "implementation" | "review"
   if (step === "architecture") return a.id;
   answer(w.engine, P, a.id);
   await w.engine.step(P, a.id);
-  if (step === "review") await w.engine.step(P, a.id);
+  // The Architect's briefing, then the review.
+  if (step === "review") { await w.engine.step(P, a.id); await w.engine.step(P, a.id); }
   return a.id;
 }
 

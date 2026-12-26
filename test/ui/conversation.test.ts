@@ -30,13 +30,16 @@ test("a full cycle reads as three conversations with handovers between the roles
   const env = await demoEnv();
   const m = model(env, "A-2");
   assert.deepEqual(kinds(m, "implementer"), [
-    "handover:architect", "agent:implementer", "handover:reviewer", "agent:implementer",
+    "handover:architect", "agent:implementer", "handover:architect", "agent:implementer",
   ]);
   assert.deepEqual(kinds(m, "reviewer"), [
     "handover:implementer", "agent:reviewer", "handover:implementer", "agent:reviewer",
   ]);
   assert.deepEqual(kinds(m, "architect"), [
-    "handover:nexus", "agent:architect", "owner:owner", "handover:reviewer", "agent:architect", "system:nexus",
+    // The plan, then for each candidate: the report in, the review brief out, the review in, the judgement.
+    "handover:nexus", "agent:architect", "owner:owner",
+    "handover:implementer", "agent:architect", "handover:reviewer", "agent:architect",
+    "handover:implementer", "agent:architect", "handover:reviewer", "agent:architect", "system:nexus",
   ]);
   const review = conversationFor("reviewer", m, []);
   assert.match(review[1]!.text, /blocking/i);

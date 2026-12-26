@@ -223,6 +223,8 @@ function assignmentRecord(db: Db, all: ReturnType<typeof tables> extends Steps<i
       results: records(r.output.results).map((x) => ({ requirementId: str(x.requirementId) ?? "", result: str(x.result) ?? "", evidence: evidenceRefs(x.evidence) })),
       delivery: d ? { result: str(d.result) ?? "", evidence, rejectionReasons: d.result === "unmet" ? evidence.map((e) => e.ref) : [] } : null,
       ownerDecision: str(r.output.ownerDecision),
+      progress: str(r.output.progress),
+      reviewDisagreement: str(r.output.reviewDisagreement),
     };
   });
 

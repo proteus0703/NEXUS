@@ -68,8 +68,9 @@ export interface AdapterPolicy {
 
 export interface StreamLimits {
   maxLineBytes: number;
-  maxEvents: number;
-  maxTotalBytes: number;
+  /** Events and bytes of a whole stream. Absent: no ceiling, as for the runs of a role; the isolated trial sets its own. */
+  maxEvents?: number;
+  maxTotalBytes?: number;
   maxOutputBytes: number;
   maxPromptChars: number;
 }
@@ -115,7 +116,7 @@ export type StreamErrorCode = "NOT_JSON" | "NOT_OBJECT" | "MISSING_TYPE" | "LINE
 export type ParseResult = { ok: true; event: StreamEvent } | { ok: false; code: StreamErrorCode; message: string };
 
 /** `cleanup`: "confirmed" when nothing that the search found of what the program started was left running. A detached program is not found. */
-export interface ProcessExit { code: number | null; signal: string | null; cleanup?: "confirmed" | "uncertain"; cleanupNote?: string }
+export interface ProcessExit { code: number | null; signal: string | null; cleanup?: "confirmed" | "uncertain"; cleanupNote?: string; /** What the program wrote to its error output. */ errors?: string }
 
 /**
  * What a future real runner implements: it owns the OS process. `lines` yields stdout one line at a time

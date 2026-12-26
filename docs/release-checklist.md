@@ -75,3 +75,16 @@ nothing. A finding means no candidate.
 
 Take the repository down or make it private at once, treat any exposed secret as compromised and replace it, and remember
 that copies may already exist.
+
+## The downloadable archive
+
+Make it from the commit of the publication repository, so that it holds what was committed and nothing else:
+
+```
+git -c core.autocrlf=false archive --format=zip --prefix=NEXUS-v<version>/ -o NEXUS-v<version>-windows.zip v<version>
+certutil -hashfile NEXUS-v<version>-windows.zip SHA256
+```
+
+- [ ] Unpack it into a new folder, set up `runtime` beside it as [install.md](install.md) says, start it on a free port, and
+      see the page served.
+- [ ] Attach the archive and a `.sha256` file to the release.

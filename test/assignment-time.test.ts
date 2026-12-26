@@ -52,7 +52,7 @@ test("a run is given no more than what is left of the assignment's run time, and
 // A run cut off by a crash is closed when NEXUS next starts: the time between is not time the run took.
 test("a run counts no longer than its own time limit, however late it was recorded as ended", async () => {
   const r = await atImplementation();
-  writeLimitSetting(r.db, { projectId: "P-1" }, { assignmentMinutes: 15 });
+  writeLimitSetting(r.db, { projectId: "P-1" }, { assignmentMinutes: 300 }); // more than one run's own limit of four hours, less than the time gone by
   r.took(10 * 3_600_000);
   const result = await r.engine.step("P-1", r.id);
   assert.equal(result.ran, true, result.deferred?.reason);

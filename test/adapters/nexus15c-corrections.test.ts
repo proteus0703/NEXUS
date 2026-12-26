@@ -203,7 +203,7 @@ test("F5: what Codex was asked for, what NEXUS found out beforehand and what the
   assert.deepEqual(start.basis, { model: "configured", permissionMode: "configured", runtime: "detected", billing: "detected", tools: "unreported" });
   assert.deepEqual(start.context, ["codex-sandbox:read-only"], "the sandbox NEXUS selected is recorded as selected");
   // A command in the read-only sandbox is a command, named as one; it is not called reading a file.
-  assert.deepEqual(events.filter((e) => e.type === "foreign-tool"), [{ type: "foreign-tool", name: "ReadOnlyCommand" }]);
+  assert.deepEqual(events.filter((e) => e.type === "foreign-tool"), [{ type: "foreign-tool", name: "ReadOnlyCommand", callId: "c1", input: {} }]);
   assert.deepEqual(nativeRulesFor(["ReadOnlyCommand", "Command", "Edit"], "reviewer"), ["ReadOnlyCommand"], "a reviewer keeps the read-only command, and neither the other command nor editing");
 
   const k = book();
@@ -297,7 +297,7 @@ test("F9: the README, the guide and the confirmation wording say what is impleme
   assert.doesNotMatch(readme, /Every agent is simulated\. No AI model is called/);
   // Delivery corrective delta: Q8 ran Codex, Claude Code and Ollama live; what it did not show is still said.
   assert.match(readme, /Codex as Architect \(plan and final verification\), Claude Code as Implementer and Ollama as Reviewer/);
-  assert.match(readme, /Codex has not been run live as Implementer or Reviewer, nor Ollama as Architect or Implementer/);
+  assert.match(readme, /Ollama has not been run live as Architect or Implementer/);
   assert.match(readme, /read your whole disk/);
   assert.doesNotMatch(readme + read("docs/providers.md") + read("docs/quick-start.md"), /never run on a real installation|never run for real|not yet been run on a real installation/);
   assert.match(read("docs/security.md"), /Enforcement by the `elevated` sandbox is not proven/);

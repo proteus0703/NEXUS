@@ -26,6 +26,7 @@ import { ProcessSupervisor } from "./process.ts";
 import { Session, type SessionContext } from "./session.ts";
 import type { BrowserLauncher, EvidenceItem, ExecutionSession, Owner, Role, RolePermissions } from "./types.ts";
 import { lookAtFolder } from "./selected.ts";
+import { claimDelivery, claimStorage, deliveryFree, ownedName } from "./owned.ts";
 import { digestTreeAsync, fileHashesAsync, inspectTree, inspectTreeAsync, isRealFolder, isSelectedRoot, markSelected, unmarkSelected, type TreeLimits } from "./workspace.ts";
 
 export type { ExecutionRecord, RecordFilter, RecordKind } from "./ledger.ts";
@@ -141,10 +142,11 @@ export class ExecutionHost {
       });
     this.#instance = instance;
     // The folders the owner selected are remembered in the ledger, by their path: they are told apart from NEXUS's own by where they are.
-    for (const w of this.#ledger.workspaces()) if (!isWithin(this.#workspaces, w.path)) markSelected(w.path);
+    for (const w of this.#ledger.workspaces()) if (!isWithin(this.#workspaces, w.path)) this.#mark(w.path);
     const demanded = options.policy ?? (() => ({}));
     this.#context = {
       root: this.root,
+      storage: (workspace: string) => this.#claimStorage(workspace),
       ledger: this.#ledger,
       supervisor,
       isolation: this.#isolation,
@@ -261,7 +263,7 @@ export class ExecutionHost {
     if (place !== null) return this.#refuse(who, "WORKSPACE_REFUSED", place);
     // Marked before it is looked at, so that the look passes over what NEXUS does not look into; unmarked again if it is not taken.
     const marked = !isSelectedRoot(folder);
-    markSelected(folder);
+    this.#mark(folder);
     try {
       let problems = await inspectTreeAsync(folder, this.#selectedLimits);
       if (!problems.length) {
@@ -391,10 +393,62 @@ export class ExecutionHost {
   async #inspected(projectId: string): Promise<string> {
     const folder = this.workspaceOf(projectId);
     if (folder === null) throw new NexusError("WORKSPACE_REQUIRED", "the project has no workspace");
+    if (isSelectedRoot(folder)) this.#mark(folder);
     await this.#isolation.rewritten(folder); // a switch half written is not what the workspace holds
     const problems = await this.#folderProblemsAsync(folder);
     if (problems.length) this.#refuse(hostWho(projectId), "WORKSPACE_REFUSED", `the workspace does not pass inspection: ${problems.join("; ")}`);
     return folder;
+  }
+
+  // A selected project's own folders (execution/owned.ts). Which are NEXUS's is verified each time the folder is about to be looked at.
+  #mark(folder: string): void {
+    markSelected(folder, (["storage", "delivery"] as const).map((kind) => ownedName(this.#ledger, folder, kind)).filter((name) => name !== null));
+  }
+
+  #claimStorage(folder: string): string {
+    const storage = claimStorage(this.#ledger, folder);
+    this.#mark(folder);
+    return storage;
+  }
+
+  #selected(projectId: string): string | null {
+    const folder = this.workspaceOf(projectId);
+    return folder !== null && isSelectedRoot(folder) ? folder : null;
+  }
+
+  /** NEXUS's storage folder in the project's selected folder, made if need be. Null where the project has no selected folder. */
+  prepareStorage(projectId: string): string | null {
+    const folder = this.#selected(projectId);
+    return folder === null ? null : this.#claimStorage(folder);
+  }
+
+  /** As it is now, making nothing. */
+  storageDir(projectId: string): string | null {
+    const folder = this.#selected(projectId);
+    const name = folder === null ? null : ownedName(this.#ledger, folder, "storage");
+    return name === null ? null : join(folder!, name);
+  }
+
+  deliveryFree(projectId: string, name: string): boolean {
+    const folder = this.#selected(projectId);
+    return folder !== null && deliveryFree(this.#ledger, folder, name);
+  }
+
+  claimDelivery(projectId: string, name: string): void {
+    const folder = this.#selected(projectId);
+    if (folder === null) return;
+    claimDelivery(this.#ledger, folder, name);
+    this.#mark(folder);
+  }
+
+  /** NEXUS's storage folders in the selected projects that have one. */
+  storageDirs(): string[] {
+    return this.#ledger.workspaces().map((w) => this.storageDir(w.projectId)).filter((path) => path !== null);
+  }
+
+  /** Every folder that may hold run folders: NEXUS's own, and that of each selected project that has one. */
+  runFolders(): string[] {
+    return [join(this.root, "runs"), ...this.storageDirs().map((dir) => join(dir, "runs")).filter((path) => isRealFolder(path))];
   }
 
   unregisterWorkspace(projectId: string): void {
@@ -445,6 +499,7 @@ export class ExecutionHost {
     if (opts.signal?.aborted) throw new NexusError("EXECUTION_CANCELLED", "the run was cancelled before the session opened");
     const workspace = this.#ledger.workspace(who.projectId);
     if (workspace === null) return this.#refuse(who, "WORKSPACE_REFUSED", `project ${who.projectId} has no workspace`);
+    if (isSelectedRoot(workspace)) this.#mark(workspace);
     // A stop that comes while the workspace is being looked at has to reach this run too.
     const pending = { owner: who, stopped: false };
     this.#opening.add(pending);
@@ -561,7 +616,7 @@ export class ExecutionHost {
    */
   recover(): RecoveryReport {
     this.#assertOpen();
-    const { report, removal } = recoverWork(this.root, this.#ledger, this.#context.commandTimeoutMs);
+    const { report, removal } = recoverWork(this.root, this.#ledger, this.#context.commandTimeoutMs, this.storageDirs());
     this.#removals.add(removal);
     void removal.then(() => this.#removals.delete(removal));
     this.#closeLeftOpen(report, removal);

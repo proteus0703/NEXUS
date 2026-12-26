@@ -23,9 +23,9 @@ for (const [name, make] of VALID) {
     const r = validate(name, { ...(make() as object), schema: "nexus.other/1" });
     assert.ok(codes(r).includes("VALUE"));
   });
-  test(`${name}: unknown fields are rejected`, () => {
+  test(`${name}: a field nobody asked for is left out of the document, not a reason to refuse it`, () => {
     const r = validate(name, { ...(make() as object), extra: 1 });
-    assert.ok(codes(r).includes("UNKNOWN_FIELD"));
+    assert.equal(r.ok && !("extra" in (r.value as object)), true);
   });
 }
 

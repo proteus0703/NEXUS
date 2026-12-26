@@ -150,7 +150,7 @@ function controlPanel(d, ui) {
         ["workflow state", el("span", { class: `chip ${stateClass(a.state)}`, text: humanize(a.state) })],
         ["blocked because", a.blockReason], ["suspended from", a.suspendedFrom ? humanize(a.suspendedFrom) : null], ["retry step", a.retryState ? humanize(a.retryState) : null],
         ["interrupted run", a.interruptedRunId], ["run in flight", a.running ? "yes" : null], ["unrecovered run", a.unrecoveredRun && !a.running ? "yes - use Recover" : null],
-        ["corrections", `${a.correctionCycle} of ${a.maxCorrectionCycles}`], ["agent runs", `${a.runCount} of ${d.maxAgentRuns}`],
+        ["corrections", `${a.correctionCycle} of ${a.maxCorrectionCycles ?? "no limit"}`], ["agent runs", `${a.runCount} of ${d.maxAgentRuns ?? "no limit"}`],
         ["agents", `${a.agents.architect} / ${a.agents.implementer} / ${a.agents.reviewer}`], ["updated", stamp(a.updatedAt)],
       ])),
     c.delivery ? deliveryCard(c.delivery, ui) : null,

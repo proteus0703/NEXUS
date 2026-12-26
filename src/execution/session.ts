@@ -52,6 +52,8 @@ interface DiskHeld { writable: string[]; ceiling: number; before: Snapshot | nul
 
 /** What a session needs from its host. */
 export interface SessionContext {
+  /** NEXUS's storage folder in a selected project folder, made if need be. */
+  storage: (workspace: string) => string;
   root: string;
   ledger: Ledger;
   supervisor: ProcessSupervisor;
@@ -90,6 +92,8 @@ export class Session implements ExecutionSession {
   #workspace: string;
   /** A folder the owner selected, outside NEXUS's own: used where it is, and never opened to NEXUS's confined programs. */
   #selected: boolean;
+  /** NEXUS's storage folder in a selected project; null in a workspace of NEXUS's own. */
+  #storage: string | null;
   #limits: TreeLimits;
   #workspaceDigest: string | null = null;
   #runDir: string;
@@ -136,9 +140,12 @@ export class Session implements ExecutionSession {
     this.#limits = ctx.limitsOf?.(workspace) ?? ctx.limits;
     this.#granted = ctx.permissions(this.owner);
     this.startedAt = ctx.ledger.time();
+    // Made only inside a project folder that is there: a missing one is never made again, and nothing goes anywhere else.
+    this.#storage = this.#selected ? ctx.storage(workspace) : null;
     // The record comes before the run directory: recovery treats a directory without one as stale.
     this.#record = ctx.ledger.begin(this.who, "session", `${owner.role} session`);
-    this.#runDir = join(ctx.root, "runs", owner.runId);
+    // A selected project keeps its run folders, the Reviewer's copy among them, inside itself.
+    this.#runDir = join(this.#storage ?? ctx.root, "runs", owner.runId);
     this.root = owner.role === "reviewer" ? join(this.#runDir, "snapshot") : workspace;
     if (signal) {
       const cancel = (): void => { void this.dispose("cancelled"); };
@@ -458,7 +465,9 @@ export class Session implements ExecutionSession {
       const control = join(this.#runDir, "control"); // for the backend's reports: the program is never given it
       mkdirSync(control, { recursive: true });
       launched = this.#ctx.isolation.start({
-        args, cwd: this.root, env: { ...baseEnv(this.#home), ...extraEnv },
+        args, cwd: this.root,
+        // A copy inside the project must not find the project's repository above it.
+        env: { ...baseEnv(this.#home), ...(this.#storage === null ? {} : { GIT_CEILING_DIRECTORIES: this.#runDir }), ...extraEnv },
         folders: { read: [this.root, this.#home], write: measured.writable },
         diskBaseline: measured.baseline,
         network: programGrant({ reserved: this.#ctx.reserved() }),
@@ -948,7 +957,7 @@ export class Session implements ExecutionSession {
     const signal = this.#controller.signal;
     this.#launching++;
     const launch = (async () => launcher({
-      owner: this.owner, profileDir, evidenceDir, executionRoot: this.#ctx.root, headless, signal, candidate: () => this.#fingerprint(),
+      owner: this.owner, profileDir, evidenceDir, executionRoot: this.#ctx.root, ...(this.#storage === null ? {} : { profileRoot: this.#storage }), headless, signal, candidate: () => this.#fingerprint(),
       allowedOrigins: () => [...this.#origins.keys()].filter((origin) => this.#serves(origin)),
       confirmOrigin: async (origin) => this.#serves(origin),
     }))();

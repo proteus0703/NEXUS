@@ -89,7 +89,7 @@ test("approving the plan runs the implementation and the review by itself, once 
   await w.idle();
   assert.equal(w.state(at), "AWAITING_OWNER_APPROVAL");
   assert.deepEqual(w.runs(at).map((r) => r.step), // The stand-in's scripted fault: the correction and the second review follow by themselves as well.
-    ["ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"]);
+    ["ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "CORRECTION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"]);
 });
 
 test("approving a retry runs the step again by itself, once", async () => {

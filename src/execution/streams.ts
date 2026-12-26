@@ -39,7 +39,7 @@ export function namedStreamsOutside(listing: string, folder: string): string[] {
     }
     const name = text.slice(0, -":$DATA".length).replace(/^\d[\d.,'\u00a0\u202f ]*?\s+/, "");
     // `inside` is a folder: one of the passed-over names in it is a directory. The entry itself may be a file of such a name, and is kept.
-    if (name.startsWith("..:") || inPassedOver(inside)) continue;
+    if (name.startsWith("..:") || inPassedOver(inside, folder)) continue;
     found.add(inside ? `${inside.replaceAll("\\", "/")}/${name}` : name);
   }
   return [...found];

@@ -22,6 +22,7 @@ const SHAPES: Record<Exclude<ProviderEvent["type"], "invalid">, Record<string, C
   started: { model: text, runtime: text, billing, tools: texts, foreign: texts },
   "tool-use": { callId: text, tool: text, input: anything },
   "foreign-tool": { name: text },
+  "tool-result": { callId: text, ok: flag },
   context: { kind: (v) => v === "hook" || v === "subagent" || v === "background-task" },
   model: { model: text },
   billing: { billing },
@@ -51,9 +52,12 @@ export function parseEvent(line: string): ProviderEvent {
   const kind = event.type;
   if (typeof kind !== "string" || !Object.hasOwn(SHAPES, kind)) return invalid("an event of an unknown kind");
   const shape = SHAPES[kind as keyof typeof SHAPES];
+  // Only a failure may say which limit ended the run, and how far it had got; both may be absent.
+  const extra = kind === "failed" ? Object.entries({ limit: (v: unknown) => v === "turns" || v === "budget" || v === "usage", turns: whole }).filter(([key]) => Object.hasOwn(event, key)) : [];
+  if (extra.some(([key, check]) => !check(event[key]))) return invalid("a failed event does not have its fields");
   const expected = Object.keys(shape);
   const complete = expected.every((key) => Object.hasOwn(event, key) && shape[key]!(event[key]));
-  if (!complete || Object.keys(event).length !== expected.length + 1) return invalid(`a ${kind} event does not have its fields`);
+  if (!complete || Object.keys(event).length !== expected.length + extra.length + 1) return invalid(`a ${kind} event does not have its fields`);
   if (tooDeep(event)) return invalid(`a ${kind} event is nested too deeply`);
   return event as ProviderEvent;
 }

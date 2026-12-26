@@ -692,3 +692,52 @@ test("project settings disclose what is not monitored and not available in a sel
   const managed = textOf(projectSheet(sheetUi(local, { projectId: "DEMO-LOCAL-1", name: "x" }).ui).body);
   assert.doesNotMatch(managed, /Not monitored|Not available in this folder/);
 });
+
+// LQ-1: a destination typed or pasted is followed at once, without the sheet being drawn again (which would lose the place in the box).
+test("typing a project destination asks for its free space once, shows it and offers Create, leaving the box as it is", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const model = structuredClone(env.execution!.describe(null, false));
+  for (const createFolder of [true, false]) {
+    const draft: Record<string, unknown> = { name: "Books", requirements: "Do it.", presetId: "", workspace: "path", createFolder };
+    const asked: string[] = [];
+    let redrawn = 0;
+    const answers: Record<string, unknown> = {
+      "C:\\Work\\books": { freeBytes: 5 * 1024 ** 3, listing: { problem: null } },
+      "Q:\\gone": { freeBytes: null, listing: { problem: "That folder does not exist." } },
+    };
+    const { ui } = sheetUi(model, draft, {
+      redraw: () => { redrawn++; },
+      post: async (path: string, body: { path?: string }) => { if (path !== "/api/host-folders") return { projectId: "P-1" }; asked.push(body.path!); return answers[body.path!]; },
+    });
+    const { body } = newProjectSheet(ui);
+    const box = findAll(body, (e) => e.tagName === "input" && /path|project folder/i.test(e.getAttribute("aria-label") ?? ""))[0]!;
+    const create = button(body, "Create project");
+    assert.equal(create.disabled, true, "nothing is named yet");
+    const type = async (value: string) => { box.value = value; box.dispatch("input"); await new Promise((r) => setImmediate(r)); };
+    const rest = async () => { t.mock.timers.tick(400); await new Promise((r) => setImmediate(r)); };
+
+    await type("C:\\Work\\boo");
+    assert.equal(create.disabled, false, "a named destination can be created; the server judges it");
+    await type("C:\\Work\\books");
+    assert.deepEqual(asked, [], "nothing is asked while the owner is still typing");
+    await rest();
+    assert.deepEqual(asked, ["C:\\Work\\books"], "asked once, for what was left in the box");
+    assert.match(textOf(body), /Free space there\s*5(\.0)? GiB/);
+    assert.match(textOf(body), /C:\\Work\\books \((new|existing)/);
+    assert.equal(box.value, "C:\\Work\\books");
+    assert.equal(redrawn, 0, "the box is not replaced, so the cursor stays where it was");
+
+    await type("Q:\\gone");
+    assert.doesNotMatch(textOf(body), /5(\.0)? GiB/, "the last drive's space is not said of another");
+    await rest();
+    assert.match(textOf(body), /Not available/);
+    assert.equal(textOf(body).includes("That folder does not exist."), !createFolder, "a folder that is to exist is said not to; one that is to be made is not");
+
+    await type("   ");
+    assert.equal(create.disabled, true);
+    await rest();
+    assert.match(textOf(body), /Not given yet/);
+    assert.doesNotMatch(textOf(body), /Free space there/);
+    assert.equal(asked.length, 2, "an empty box asks nothing");
+  }
+});

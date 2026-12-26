@@ -15,6 +15,10 @@
 **Browse**. NEXUS copies nothing and creates no repository; your version control stays yours. The folder cannot be changed
 while a run is under way, nor once work was planned against it.
 
+As you type or paste a path, **What will be used** follows it: the folder, and the space free on that drive. A drive that
+is not there is said to be **Not available**, and an existing folder that cannot be used says why. NEXUS checks the folder
+in full when you create the project.
+
 In a folder of your own, know this:
 
 - Folders of version-control data, installed dependencies and caches (`.git`, `.hg`, `.svn`, `node_modules`, `.venv`,

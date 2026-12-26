@@ -144,11 +144,10 @@ test("refused by the Architect stays refused, and nothing goes round again for i
   assert.equal(u.runs(), 1);
 });
 
-test("the consultations of one correction cycle are bounded, and then the owner is asked", async () => {
+test("consultations are not counted against a fixed number: each that allows something is followed by the run it allowed", async () => {
   const u = await unattended({ classes: ["npm-script", "node-file"], asks: [["npm run lint"], ["node --check src/build.mjs"], ["node --test src/build.mjs"]] });
-  assert.equal(u.now().state, "BLOCKED");
-  assert.equal(u.seen.filter((q) => q.step === "DELEGATION_DECISION").length, 2);
-  assert.equal(u.records().at(-1)!.disposition, "ESCALATED");
+  assert.equal(u.now().state, "AWAITING_OWNER_APPROVAL", u.now().blockReason ?? "");
+  assert.equal(u.seen.filter((q) => q.step === "DELEGATION_DECISION").length, 3);
 });
 
 test("a halt while a decision waits stops it, and the delegation does not come back", async () => {

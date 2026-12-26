@@ -25,10 +25,10 @@ export async function closeRigs(): Promise<void> {
   for (const close of open.splice(0).reverse()) await close();
 }
 
-export async function operationalRig(opts: { execution?: boolean; env?: (dir: string, auth: ReturnType<typeof openOwnerAuth>) => DemoEnv } = {}) {
+export async function operationalRig(opts: { confirmEvery?: boolean; execution?: boolean; env?: (dir: string, auth: ReturnType<typeof openOwnerAuth>) => DemoEnv } = {}) {
   mkdirSync(OPERATIONAL_ROOT, { recursive: true });
   const dir = mkdtempSync(join(OPERATIONAL_ROOT, "test-"));
-  const auth = openOwnerAuth({ dir, kdf: KDF, confirmEvery: true });
+  const auth = openOwnerAuth({ dir, kdf: KDF, confirmEvery: opts.confirmEvery ?? true });
   const env = opts.env ? opts.env(dir, auth) : createOperationalEnv({ dir, auth, delayMs: 0, execution: opts.execution });
   const server = await createUiServer({ engine: env.engine, db: env.db, auth, port: 0, scheduler: env.scheduler, execution: env.execution, providers: env.providers, requireAccessKey: true });
   open.push(async () => { await server.close(); await env.closeExecution(); env.close(); auth.close(); rmSync(dir, { recursive: true, force: true }); });

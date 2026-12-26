@@ -124,9 +124,9 @@ export class StreamReader {
   push(raw: string): ParseResult | null {
     if (raw.trim() === "") return null;
     this.#events += 1;
-    if (this.#events > this.#limits.maxEvents) return reject("TOO_MANY_EVENTS", `more than ${this.#limits.maxEvents} stream events`);
+    if (this.#limits.maxEvents !== undefined && this.#events > this.#limits.maxEvents) return reject("TOO_MANY_EVENTS", `more than ${this.#limits.maxEvents} stream events`);
     this.#bytes += Buffer.byteLength(raw, "utf8") + 1;
-    if (this.#bytes > this.#limits.maxTotalBytes) return reject("STREAM_TOO_LARGE", `the stream exceeds ${this.#limits.maxTotalBytes} bytes`);
+    if (this.#limits.maxTotalBytes !== undefined && this.#bytes > this.#limits.maxTotalBytes) return reject("STREAM_TOO_LARGE", `the stream exceeds ${this.#limits.maxTotalBytes} bytes`);
     const parsed = parseStreamLine(raw, this.#limits);
     if (parsed.ok && parsed.event.type === "result" && parsed.event.structured_output !== undefined) {
       const size = Buffer.byteLength(JSON.stringify(parsed.event.structured_output) ?? "", "utf8");

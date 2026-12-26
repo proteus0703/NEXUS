@@ -62,6 +62,7 @@ export const review = (over: Record<string, unknown> = {}) => ({
   candidateId: "A-1:c1",
   verdict: "pass",
   findings: [],
+  checks: ["R-1", "R-2"].map((requirementId) => ({ requirementId, result: "met", method: "read the file", evidence: [{ kind: "file", ref: "src/greet.ts" }] })),
   ...over,
 });
 

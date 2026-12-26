@@ -128,7 +128,7 @@ const lastRun = (engine: Engine, id: string, step: string) => engine.history("P-
 
 test("Q7: a report with the observed references is accepted; the same report with one file outside is refused", async () => {
   const ok = await toImplementation(implementerCiting(() => OBSERVED).agent);
-  assert.equal(ok.state, "INDEPENDENT_REVIEW");
+  assert.equal(ok.state, "VERIFICATION_BRIEFING");
   assert.equal(lastRun(ok.engine, ok.id, "IMPLEMENTATION").status, "completed");
   const bad = await toImplementation(implementerCiting(() => [OBSERVED[0]!.replace("src/styles.css", "../styles.css")]).agent);
   assert.equal(bad.state, "BLOCKED");
@@ -167,7 +167,7 @@ test("Q7: a refused implementation is offered when its changes were judged and t
   assert.equal(r.implementer.state.calls, 1);
 
   const after = r.engine.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, r.runId);
-  assert.equal(after.state, "INDEPENDENT_REVIEW");
+  assert.equal(after.state, "VERIFICATION_BRIEFING");
   assert.deepEqual(asked.at(-1), [r.runId, true], "the workspace was looked at afresh when the answer was taken");
   assert.equal(r.implementer.state.calls, 1, "the Implementer was not run again");
   assert.equal(r.reviewer.calls, 0, "taking it starts nothing by itself");
@@ -249,7 +249,7 @@ test("a refused implementation is not offered once the requirements were revised
   accepted(current);
   assert.deepEqual(r.engine.completedWork("P-1", r.id).map((w) => w.runId), [current]);
   answer(r.engine, "P-1", r.id); // the retry
-  assert.equal(r.engine.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, current).state, "INDEPENDENT_REVIEW");
+  assert.equal(r.engine.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, current).state, "VERIFICATION_BRIEFING");
   assert.equal(implementer.state.calls, 2, "taken without running the Implementer");
   assert.deepEqual(record(), before, "the earlier run stays on record as it was");
 });

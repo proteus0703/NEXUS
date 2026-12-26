@@ -27,7 +27,7 @@ import { document } from "../claude-code/events.ts";
 import { outputSchemaForTask, taskWithContract } from "../claude-code/envelope.ts";
 import { buildChildEnvironment } from "../claude-code/launch-plan.ts";
 import { NATIVE_BASE_ENV } from "../claude-code/native-plan.ts";
-import { ANSWER_SCHEMA_FILE, type NativeLauncher } from "../claude-code/native-adapter.ts";
+import { ANSWER_SCHEMA_FILE, conversationGone, type NativeLauncher } from "../claude-code/native-adapter.ts";
 
 /** The reasoning settings the vendor's configuration reference names for `model_reasoning_effort`. Which of them a model takes is the model's own. */
 export const CODEX_EFFORTS: readonly string[] = ["low", "medium", "high", "xhigh", "max"];
@@ -56,11 +56,17 @@ export function codexSandbox(rules: readonly string[], role: string): CodexSandb
 export const CODEX_DISABLED: readonly string[] = ["apps", "plugins", "remote_plugin", "hooks", "memories", "browser_use", "browser_use_external",
   "browser_use_full_cdp_access", "computer_use", "in_app_browser", "image_generation", "skill_mcp_dependency_install"];
 const ISOLATION: readonly string[] = ["--ignore-user-config", "--no-subagents", ...CODEX_DISABLED.flatMap((f) => ["--disable", f])];
+/**
+ * A resume is given all of it but the one setting that belongs to the thread. Codex 0.179.0 refuses that on a resume, before any model call
+ * ("require a fresh local exec prompt"), and keeps it with the thread. Observed for every model it lists (2026-12-26, no model called): a
+ * thread created with it offers no subagent tools when resumed without it. Every conversation NEXUS resumes is one NEXUS created with it.
+ */
+const RESUMED_ISOLATION: readonly string[] = ISOLATION.filter((flag) => flag !== "--no-subagents");
 
 /** The arguments of one run. No shell reads them: a quote is part of the configuration value (TOML), not of a command line. */
-export function codexArgs(o: { model: string; sandbox: CodexSandbox; cwd: string; effort?: string; outputSchema?: string; web?: boolean }): string[] {
+export function codexArgs(o: { model: string; sandbox: CodexSandbox; cwd: string; effort?: string; outputSchema?: string; web?: boolean; resume?: string }): string[] {
   return [
-    "exec", "--json", "--color", "never", "--skip-git-repo-check", ...ISOLATION, "--sandbox", o.sandbox, "--cd", o.cwd,
+    "exec", "--json", "--color", "never", "--skip-git-repo-check", ...(o.resume === undefined ? ISOLATION : RESUMED_ISOLATION), "--sandbox", o.sandbox, "--cd", o.cwd,
     // "default" names no model: Codex then uses the one it is set to.
     ...(o.model === "default" ? [] : ["--model", o.model]),
     "-c", 'approval_policy="never"',
@@ -69,6 +75,7 @@ export function codexArgs(o: { model: string; sandbox: CodexSandbox; cwd: string
     ...(o.web ? [] : ["-c", 'web_search="disabled"']),
     ...(o.effort === undefined ? [] : ["-c", `model_reasoning_effort="${o.effort}"`]),
     ...(o.outputSchema === undefined ? [] : ["--output-schema", o.outputSchema]), // the program reads this file and asks for a strict answer
+    ...(o.resume === undefined ? [] : ["resume", o.resume]), // sandbox and isolation above are sent again: a continued conversation is held to them too
     "-", // the task is read from standard input
   ];
 }
@@ -157,21 +164,32 @@ export function codexAdapter(o: CodexAdapterOptions): ProviderAdapter {
             return;
           }
           if (cancelled || request.signal.aborted) return;
+          let resume = request.resume !== undefined && /^[A-Za-z0-9][A-Za-z0-9-]{7,79}$/.test(request.resume) ? request.resume : undefined;
+          const launch = (): ProviderEvent | null => {
           try {
             const schema = outputSchemaForTask(request.prompt);
             proc = o.launcher.launch({
-              executable: "codex", args: codexArgs({ model: request.model, sandbox, cwd: o.workspaceRoot, web: nativeRulesFor(c.nativeTools ?? [], o.role).map(nativeToolName).includes(CODEX_TOOLS.web), ...(request.effort === undefined ? {} : { effort: request.effort }), ...(schema === undefined ? {} : { outputSchema: ANSWER_SCHEMA_FILE }) }),
+              executable: "codex", args: codexArgs({ model: request.model, sandbox, cwd: o.workspaceRoot, ...(resume === undefined ? {} : { resume }), web: nativeRulesFor(c.nativeTools ?? [], o.role).map(nativeToolName).includes(CODEX_TOOLS.web), ...(request.effort === undefined ? {} : { effort: request.effort }), ...(schema === undefined ? {} : { outputSchema: ANSWER_SCHEMA_FILE }) }),
               ...(schema === undefined ? {} : { answerSchema: JSON.stringify(schema) }),
-              cwd: o.workspaceRoot, input: taskWithContract(request.prompt) + (process.platform === "win32" ? CODEX_WINDOWS_SHELL : ""), signal: request.signal, timeoutMs: Math.min(o.timeoutMs, request.authorisedMs ?? o.timeoutMs), env,
+              cwd: o.workspaceRoot, input: taskWithContract((resume !== undefined ? request.followUp : undefined) ?? request.prompt) + (process.platform === "win32" ? CODEX_WINDOWS_SHELL : ""), signal: request.signal, timeoutMs: Math.min(o.timeoutMs, request.authorisedMs ?? o.timeoutMs), env,
             });
-          } catch (e) { yield no(`the program could not be started: ${(e as Error).message}`); return; }
+          } catch (e) { return no(`the program could not be started: ${(e as Error).message}`); }
+
+            return null;
+          };
+          const refused = launch();
+          if (refused) { yield refused; return; }
 
           const seen = new Set<string>();
           let started = false;
+          // A continued conversation whose program shows work done, and what its error lines say.
+          let ran = false;
+          let said = "";
           let turns = 0;
           let answer: string | null = null;
           let failed = false;
-          for await (const raw of proc.lines) {
+          for (;;) {
+          for await (const raw of proc!.lines) {
             if (raw.trim() === "") continue;
             if (raw.length > (o.maxLineBytes ?? 4_000_000)) { yield { type: "invalid", reason: "a line of the program's output is too long" }; return; }
             let line: Line;
@@ -179,12 +197,20 @@ export function codexAdapter(o: CodexAdapterOptions): ProviderAdapter {
             if (typeof line !== "object" || line === null) continue;
             const type = text(line.type, 60);
             if (!started) {
-              if (type !== "thread.started") continue;
-              started = true;
-              // The session started: that much Codex reported. The rest of this report is what NEXUS asked for or found out before, and says so.
-              yield { type: "started", model: request.model, runtime: version, billing, tools: [], foreign: [], permissionMode: "dontAsk", context: [`codex-sandbox:${sandbox}`],
-                basis: { model: "configured", permissionMode: "configured", runtime: "detected", billing: "detected", tools: "unreported" } };
-              continue;
+              if (type === "error") said += `\n${text((line.error as Line | undefined)?.message) || text(line.message)}`;
+              if (type.startsWith("turn.") || type.startsWith("item.")) ran = true;
+              // A continued conversation may be worked on without being announced again: its turn is read as it is, never run a second time.
+              const unannounced = resume !== undefined && (type === "turn.started" || type === "turn.completed" || type.startsWith("item."));
+              if (type !== "thread.started" && !unannounced && !(ran && type === "turn.failed")) continue;
+              if (type !== "turn.failed") {
+                started = true;
+                const thread = text(line.thread_id, 80) || (unannounced ? resume! : "");
+                // The session started: that much Codex reported. The rest of this report is what NEXUS asked for or found out before, and says so.
+                const diverted = resume !== undefined && thread !== "" && thread !== resume;
+                yield { type: "started", model: request.model, runtime: version, billing, tools: [], foreign: [], permissionMode: "dontAsk", context: [`codex-sandbox:${sandbox}`, ...(diverted ? ["conversation-changed"] : [])], ...(thread ? { conversation: thread } : {}), ...(diverted ? { diverted } : {}),
+                  basis: { model: "configured", permissionMode: "configured", runtime: "detected", billing: "detected", tools: "unreported" } };
+                if (type === "thread.started") continue;
+              }
             }
             if (type === "turn.completed") {
               turns += 1;
@@ -194,20 +220,41 @@ export function codexAdapter(o: CodexAdapterOptions): ProviderAdapter {
             } else if (type === "turn.failed" || type === "error") {
               failed = true;
               const said = text((line.error as Line | undefined)?.message) || text(line.message) || "Codex reported a failure";
-              yield { type: "failed", blocked: /usage limit|rate limit|quota|sign in|login|401|429/i.test(said), reason: `Codex: ${said}` };
+              // As the program words it (0.179.0), or as the model's own service codes it.
+              const full = /context window|context_length_exceeded/i.test(said);
+              yield { type: "failed", blocked: full || /usage limit|rate limit|quota|sign in|login|401|429/i.test(said), reason: `Codex: ${said}`, ...(full ? { limit: "context" as const } : {}) };
             } else if (type.startsWith("item.")) {
               const item = (line.item ?? {}) as Line;
               const kind = text(item.type, 60);
+              // How this program's stream names a compaction is not established, so an item that calls itself one is taken at its word.
+              if (/compaction/i.test(kind)) { if (type === "item.completed") yield { type: "context", kind: "compaction" }; continue; }
               if (kind === "agent_message") { if (type === "item.completed") answer = typeof item.text === "string" ? item.text : answer; continue; }
               const tool = codexItemTool(kind, sandbox);
               const id = text(item.id, 80) || `${kind}:${seen.size}`;
-              if (tool === null || seen.has(id)) continue;
-              seen.add(id);
+              if (tool === null) continue;
               // Reported once for each thing Codex does. What the owner did not approve ends the run (the supervisor), after the fact.
-              yield { type: "foreign-tool", name: tool };
+              if (!seen.has(id)) {
+                seen.add(id);
+                const paths = Array.isArray(item.changes) ? (item.changes as Line[]).map((c) => text(c?.path, 300)).filter(Boolean).join(", ") : "";
+                yield { type: "foreign-tool", name: tool, callId: id, input: { ...(typeof item.command === "string" ? { command: item.command } : {}), ...(paths ? { path: paths } : {}) } };
+              }
+              if (type === "item.completed") {
+                const exit = Number.isSafeInteger(item.exit_code) ? (item.exit_code as number) : undefined;
+                const output = typeof item.aggregated_output === "string" ? item.aggregated_output : undefined;
+                yield { type: "tool-result", callId: id, ok: item.status !== "failed" && (exit ?? 0) === 0, ...(exit === undefined ? {} : { exit }), ...(output === undefined ? {} : { text: output }) };
+              }
             }
           }
-          const exit = await proc.exited;
+            // Only a conversation the program confirms it does not have is begun again, and only where nothing was run.
+            if (started || ran || resume === undefined || cancelled || request.signal.aborted) break;
+            const ended = await proc!.exited;
+            if (!conversationGone(`${said}\n${ended.errors ?? ""}`, resume, ended.code)) break;
+            await proc!.kill();
+            resume = undefined;
+            const again = launch();
+            if (again) { yield again; return; }
+          }
+          const exit = await proc!.exited;
           if (!started) { yield no(`Codex ended without starting a session${exit.code === null ? "" : ` (exit code ${exit.code})`}`); return; }
           if (failed) return;
           if (exit.code !== 0) { yield no(`the provider process ended unexpectedly: ${exit.code === null ? "no exit code" : `exit code ${exit.code}`}${exit.signal ? ` (${exit.signal})` : ""}`); return; }

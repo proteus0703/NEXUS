@@ -6,17 +6,21 @@
  *
  * Every connection here is synthetic, and the layers below refuse any that is not: nothing here can reach a vendor.
  */
+import { artifactsKey, presentFiles, removalRequest, removeArtifacts, type Removal } from "./artifacts.ts";
+import { activityKey, continuedKey, conversationKey, leftKey, rebasedKey, refusedKey, removedKey } from "../record.ts";
+import type { RunActivity } from "../providers/activity.ts";
 import { digestTree } from "../execution/workspace.ts";
 import { readBlueprint, readBlueprintDocs } from "./blueprint.ts";
 import { standardDisclosureDigest, standardDisclosureView } from "../standard/disclosure.ts";
 import { claudeNativeAdapter, type NativeLauncher } from "../adapters/claude-code/native-adapter.ts";
-import { askProgram, findProgram, locationProblem, supervisorLauncher } from "./native-launcher.ts";
+import { askProgram, findProgram, locationProblem, supervisorLauncher, launchInProject } from "./native-launcher.ts";
 import { installedPrograms, type Installed } from "../providers/installed.ts";
 import { localFiles, ownDrives, type Local } from "../host/local-files.ts";
 import { roleChoice, roleDraft, sameChoice } from "./role-config.ts";
 import { hostRights, type HostRights } from "../host/elevation.ts";
-import { DEFAULT_LIMITS } from "../adapters/claude-code/policy.ts";
-import { PROGRAM_TURN_LIMIT } from "../registry.ts";
+import { NATIVE_STREAM_LIMITS } from "../adapters/claude-code/policy.ts";
+import { effectivePolicy } from "../policy.ts";
+import { ProjectRegistry } from "../registry.ts";
 import { readProjectSettings } from "../workspace/config.ts";
 import { chargeableConnection } from "../workspace/catalogue.ts";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -188,6 +192,8 @@ export function providerHooks(db: Db, base: EngineHooks & FinishedRuns, service?
       return code === "START_REFUSED" || (after === "interruption" && !service.store.asked(runId));
     },
     evidence: (projectId, assignmentId) => service?.runEvidence(projectId, assignmentId) ?? [],
+    folderOf: (projectId) => service?.folderOf(projectId) ?? null,
+    leftovers: (projectId, assignmentId) => service?.leftovers(projectId, assignmentId) ?? [],
     admit: (request) => {
       const chosen = providerRole(db, request.projectId, request.role);
       if (chosen !== null) {
@@ -231,7 +237,7 @@ export interface ProviderRecords {
     id: string; name: string; removed: boolean; configuration: string; values: Connection; approvals: Array<ApprovalView & { by: string }>;
     decisions: ConnectionModel["decisions"]; check: CheckedFacts | null;
   }>;
-  runs: Array<RunRecord & Pick<RunDetail, "calls" | "tokenEvents" | "boundary" | "unsettled" | "effort">>;
+  runs: Array<RunRecord & Pick<RunDetail, "calls" | "tokenEvents" | "boundary" | "unsettled" | "effort" | "activity">>;
   usage: UsageTotals;
 }
 
@@ -436,8 +442,14 @@ export class ProviderService {
   }
 
   #liveAdapter(owner: Owner, c: Connection, timeoutMs: number): ProviderAdapter {
-    if (c.adapterId === "ollama") return ollamaAdapter({ http: this.#ollama, ...(c.billingAllowed.includes("usage-credits") ? { remoteBilling: "usage-credits" as const } : {}) });
-    const launcher = this.#launcher ?? supervisorLauncher({ supervisor: this.#execution.supervisor, owner, program: this.#findProgram });
+    // The same number the engine reads for the project: what the program is started with is what NEXUS holds it to.
+    const project = new ProjectRegistry(this.#db).getProject(owner.projectId);
+    const maxTurns = (project ? effectivePolicy(this.#db, project).maxTurnsPerRun : null) ?? undefined;
+    if (c.adapterId === "ollama") return ollamaAdapter({ http: this.#ollama, ...(maxTurns === undefined ? {} : { maxTurns }), ...(c.billingAllowed.includes("usage-credits") ? { remoteBilling: "usage-credits" as const } : {}) });
+    const started = this.#launcher ?? supervisorLauncher({ supervisor: this.#execution.supervisor, owner, program: this.#findProgram });
+    // In a folder the owner selected, the program keeps its temporary files inside that folder.
+    const host = this.#execution.host;
+    const launcher = host.isSelected(owner.projectId) ? launchInProject(started, () => host.prepareStorage(owner.projectId)!, owner.runId) : started;
     if (c.adapterId === "codex") {
       return codexAdapter({
         launcher, rightsProblem: () => this.connections.rightsProblem(), connection: c, role: owner.role, envSource: this.#environment, timeoutMs,
@@ -456,7 +468,7 @@ export class ProviderService {
     return claudeNativeAdapter({
       fixFolder, verifies,
       launcher, rightsProblem: () => this.connections.rightsProblem(), connection: c, role: owner.role, workspaceRoot: this.#execution.host.workspaceOf(owner.projectId) ?? folder,
-      envSource: this.#environment, limits: DEFAULT_LIMITS, maxTurns: PROGRAM_TURN_LIMIT, maxBudgetUsd: Math.min(5, c.limits?.maxCostUsdEstimate ?? 5), timeoutMs,
+      envSource: this.#environment, limits: NATIVE_STREAM_LIMITS, maxTurns, maxBudgetUsd: Math.min(5, c.limits?.maxCostUsdEstimate ?? 5), timeoutMs,
       ...(nativeAsks(c) || verifies ? { prompts: (signal: AbortSignal, lifetimeMs: number) => this.#openPrompts(owner, c, folder, signal, lifetimeMs) } : {}),
       ...(c.billingAllowed.includes("subscription") ? { noKeyMeans: "subscription" as const } : {}),
     });
@@ -717,6 +729,16 @@ export class ProviderService {
         recorded: (runId) => getRow(this.#db, "SELECT 1 FROM agent_runs WHERE id=? AND status='blocked'", runId) !== undefined,
         noteUnsettled: (runId, files) => writeJson(this.#db, unsettledKey(runId), files),
         noteFiles: (runId, files) => writeJson(this.#db, FILES_KEY(runId), files),
+        noteActivity: (runId, activity) => writeJson(this.#db, activityKey(runId), activity),
+        conversations: {
+          held: (req, as) => { const kept = readJson<{ as: string; id: string; told?: string[] }>(this.#db, conversationKey(req.projectId, req.assignmentId, req.role)); return kept?.as === as ? { id: kept.id, told: kept.told ?? [] } : undefined; },
+          forget: (req) => { this.#db.prepare("DELETE FROM meta WHERE key=?").run(conversationKey(req.projectId, req.assignmentId, req.role)); },
+          refused: (req, as) => { const kept = readJson<{ as: string; chars: number }>(this.#db, refusedKey(req.projectId, req.assignmentId, req.role)); return kept?.as === as ? kept.chars : undefined; },
+          noteRefused: (req, as, chars) => { writeJson(this.#db, refusedKey(req.projectId, req.assignmentId, req.role), { as, chars }); },
+          keep: (req, as, id, continued, told) => { writeJson(this.#db, conversationKey(req.projectId, req.assignmentId, req.role), { as, id, told }); writeJson(this.#db, continuedKey(req.runId), continued); },
+        },
+        noteLeft: (projectId, assignmentId, files) => writeJson(this.#db, leftKey(projectId, assignmentId), [...new Set([...(readJson<string[]>(this.#db, leftKey(projectId, assignmentId)) ?? []), ...files])].slice(0, 500)),
+        artifactFolders: (projectId) => readJson<string[]>(this.#db, artifactsKey(projectId)) ?? [],
         unattended: (projectId, assignmentId) => isUnattended(this.#db, projectId, assignmentId),
         delegated: (projectId, assignmentId, configuration) => {
           const d = currentDelegation(this.#db, projectId, assignmentId, configuration);
@@ -725,6 +747,7 @@ export class ProviderService {
         verifies: (owner, connection) => this.#verifies(owner, connection),
         noteDenied: (owner, connection, denied) => this.#noteDenied(owner, connection, denied),
         leftBy: (runId) => readJson<string>(this.#db, `workspace_after:${runId}`),
+        lessRemoved: (projectId, digest) => this.#lessRemoved(projectId, digest),
         blueprint: (projectId) => { const chosen = readBlueprint(this.#db, projectId); return chosen === null ? null : readBlueprintDocs(chosen); },
         adapter: (owner, onToolServer, connection, timeoutMs) => this.#adapter(owner, connection, onToolServer, timeoutMs),
       });
@@ -773,12 +796,71 @@ export class ProviderService {
     const folder = this.#execution.host.workspaceOf(projectId);
     let same = false;
     if (run && run.projectId === projectId && run.status === "completed" && run.workspaceDigest && folder !== null) {
-      try { same = digestTree(folder) === run.workspaceDigest; } catch { same = false; }
+      try { const now = digestTree(folder); same = now === run.workspaceDigest || now === this.#lessRemoved(projectId, run.workspaceDigest); } catch { same = false; }
     }
     this.#leftAs.set(key, { at: now, same });
     return same;
   }
   #leftAs = new Map<string, { at: number; same: boolean }>();
+
+  /** A folder's digest after the generated files the owner had removed since, where it was still as recorded when they were. */
+  #lessRemoved(projectId: string, digest: string): string {
+    let at = digest;
+    for (let i = 0; i < 20; i++) {
+      const next = readJson<string>(this.#db, rebasedKey(projectId, at));
+      if (next === null || next === undefined || next === at) break;
+      at = next;
+    }
+    return at;
+  }
+
+  /** What is kept of a run's tools (RunActivity), or null: a run of an earlier version has none. */
+  activity(runId: string): RunActivity | null { return readJson<RunActivity>(this.#db, activityKey(runId)); }
+
+  folderOf(projectId: string): string | null { return this.#execution.host.workspaceOf(projectId); }
+
+  /** Files outside the plan that did not exist before this assignment's runs made them, and are there now. */
+  leftovers(projectId: string, assignmentId: string): Array<{ path: string; sha256: string }> {
+    const record = readJson<ChangeRecord>(this.#db, `prov_changes:${projectId}/${assignmentId}`);
+    const folder = this.#execution.host.workspaceOf(projectId);
+    // Both lists hold only what did not exist before the run that left it.
+    const made = [...new Set([...Object.entries(record?.outside ?? {}).filter(([, before]) => before === null).map(([path]) => path), ...(readJson<string[]>(this.#db, leftKey(projectId, assignmentId)) ?? [])])].sort();
+    return folder === null || made.length === 0 ? [] : presentFiles(folder, made);
+  }
+
+  /**
+   * The owner has the named leftovers removed: exactly those, each holding what the owner was shown. A run whose folder was still as
+   * it left it stays judged as it was, so that its finished work can still be used.
+   */
+  removeLeftovers(credential: unknown, projectId: string, assignmentId: string, request: unknown): Removal {
+    const owner = this.connections.authorising(credential, "remove-generated-files", assignmentId);
+    if (this.#execution.host.workspaceOf(projectId) === null) throw new NexusError("INVALID_INPUT", "no project folder is registered");
+    const state = getRow<{ state: string }>(this.#db, "SELECT state FROM assignments WHERE project_id=? AND id=?", projectId, assignmentId)?.state;
+    const running = this.store.runs().some((r) => r.projectId === projectId && r.status === "running");
+    if ((state !== "BLOCKED" && state !== "PAUSED") || running) throw new NexusError("ILLEGAL_TRANSITION", "generated files are removed only from an assignment that waits, while no run of the project is going");
+    const offered = this.leftovers(projectId, assignmentId);
+    const files = removalRequest(request);
+    if (!files.every((f) => offered.some((o) => o.path === f.path && o.sha256 === f.sha256))) {
+      throw new NexusError("INVALID_INPUT", "only the generated files that are offered, as they are now, can be removed: look again");
+    }
+    const folder = this.#execution.host.workspaceOf(projectId)!;
+    const digest = (): string | null => { try { return digestTree(folder); } catch { return null; } };
+    const before = digest();
+    const done = removeArtifacts(folder, files);
+    const key = `prov_changes:${projectId}/${assignmentId}`;
+    const record = readJson<ChangeRecord>(this.#db, key);
+    const gone = new Set(done.removed.map((f) => f.path));
+    if (record) writeJson(this.#db, key, { ...record, outside: Object.fromEntries(Object.entries(record.outside).filter(([path]) => !gone.has(path))) });
+    const log = removedKey(projectId, assignmentId);
+    writeJson(this.#db, log, [...(readJson<unknown[]>(this.#db, log) ?? []), ...done.removed.map((f) => ({ ...f, at: new Date(this.#now()).toISOString(), by: owner.id }))]);
+    const left = leftKey(projectId, assignmentId);
+    writeJson(this.#db, left, (readJson<string[]>(this.#db, left) ?? []).filter((path) => !gone.has(path)));
+    const after = digest();
+    // Only a folder that was exactly as `before` is now `after`: what a run recorded as `before` still means the same files.
+    if (before !== null && after !== null && before !== after) writeJson(this.#db, rebasedKey(projectId, before), after);
+    this.#leftAs.clear();
+    return done;
+  }
 
   /** Whether what is left of a money limit, the connection's or the project's, is all held by work that has not ended. */
   heldBack(projectId: string, connectionId: string): boolean {
@@ -1099,6 +1181,8 @@ export class ProviderService {
       boundary: readJson<AppliedBoundary>(this.#db, boundaryKey(runId)) ?? null,
       effort: runEffort(this.#db, runId),
       unsettled: readJson<string[]>(this.#db, unsettledKey(runId)) ?? [],
+      activity: this.activity(runId),
+      continued: readJson<boolean>(this.#db, continuedKey(runId)) ?? null,
     };
   }
 
@@ -1139,8 +1223,8 @@ export class ProviderService {
         };
       }),
       runs: runs.map((r) => {
-        const { calls, tokenEvents, boundary, unsettled, effort } = this.runDetail(r.runId);
-        return { ...r, calls, tokenEvents, boundary, unsettled, effort };
+        const { calls, tokenEvents, boundary, unsettled, effort, activity } = this.runDetail(r.runId);
+        return { ...r, calls, tokenEvents, boundary, unsettled, effort, activity };
       }),
       usage: this.store.usage(projectId, assignmentId),
     };

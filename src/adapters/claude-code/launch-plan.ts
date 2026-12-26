@@ -48,12 +48,12 @@ export function buildLaunchPlan(req: AgentRequest, policyInput: AdapterPolicy, c
   if (req.role === "architect") return refuse("UNSUPPORTED_STEP", `the Claude Code adapter does not handle ${req.step}`);
   if (!UUID.test(cliSessionId)) return refuse("PLAN_REFUSED", "the CLI session id must be a UUID");
   if (!isStrictlyInside(policy.disposableRoot, req.context.workspaceRoot)) return refuse("PLAN_REFUSED", "the workspace must be strictly inside the disposable root");
-  if (!Number.isInteger(req.maxTurns) || req.maxTurns < 1) return refuse("PLAN_REFUSED", "the request's turn bound must be an integer >= 1");
+  if (req.maxTurns !== undefined && (!Number.isInteger(req.maxTurns) || req.maxTurns < 1)) return refuse("PLAN_REFUSED", "the request's turn bound must be an integer >= 1");
   if (req.role === "reviewer" && policy.tools.some((t) => t === "Write" || t === "Edit")) return refuse("PLAN_REFUSED", "a reviewer step requires a read-only policy");
 
   const stdin = buildPrompt(req);
   if (stdin.length > policy.limits.maxPromptChars) return refuse("PLAN_REFUSED", "the prompt exceeds the policy limit");
-  const turns = Math.min(req.maxTurns, policy.maxTurns);
+  const turns = Math.min(req.maxTurns ?? policy.maxTurns, policy.maxTurns);
 
   const args = [
     "-p", "--output-format", "stream-json", "--verbose",

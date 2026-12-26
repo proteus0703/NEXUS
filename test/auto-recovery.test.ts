@@ -45,7 +45,7 @@ function setup(more: { maxStepAttempts?: number } = {}) {
   };
   const engineOn = () => new Engine({ db, hooks, authenticator: new SyntheticAuthenticator(), now: fixedClock(), agents: [new SimulatedArchitect(AGENTS.architect, {}), impl.agent, new SimulatedReviewer(AGENTS.reviewer, {})] });
   const engine = engineOn();
-  engine.registerProject({ id: "P-1", name: "P-1", workspaceRoot: "C:/synthetic/P-1", config: { maxStepAttempts: more.maxStepAttempts ?? 3 } });
+  engine.registerProject({ id: "P-1", name: "P-1", workspaceRoot: "C:/synthetic/P-1", config: { maxStepAttempts: more.maxStepAttempts ?? 3, maxAgentRuns: 20 } });
   engine.freezeRequirements("P-1", REQS);
   const id = engine.createAssignment("P-1", { title: "t", agents: AGENTS }).id;
   return { db, engine, engineOn, id, impl, facts };
@@ -220,7 +220,7 @@ test("finished work of a single step is used, and nothing further is run that th
   const next = restarted(r);
   next.recovery.sweep();
   await next.scheduler.idle();
-  assert.equal(state(next.engine, r.id), "INDEPENDENT_REVIEW");
+  assert.equal(state(next.engine, r.id), "VERIFICATION_BRIEFING");
   assert.equal(next.engine.history("P-1", r.id)!.runs.filter((x) => x.step === "INDEPENDENT_REVIEW").length, 0);
 });
 
@@ -241,11 +241,11 @@ for (const single of [false, true]) {
     clock += RETRY_DELAYS_MS[0]!;
     next.recovery.sweep();
     await next.scheduler.idle();
-    assert.equal(state(next.engine, r.id), single ? "INDEPENDENT_REVIEW" : "AWAITING_OWNER_APPROVAL");
+    assert.equal(state(next.engine, r.id), single ? "VERIFICATION_BRIEFING" : "AWAITING_OWNER_APPROVAL");
     assert.equal(r.impl.state.calls, 2);
     next.recovery.sweep();
     await next.scheduler.idle();
-    assert.equal(state(next.engine, r.id), single ? "INDEPENDENT_REVIEW" : "AWAITING_OWNER_APPROVAL", "a later look adds nothing");
+    assert.equal(state(next.engine, r.id), single ? "VERIFICATION_BRIEFING" : "AWAITING_OWNER_APPROVAL", "a later look adds nothing");
   });
 }
 

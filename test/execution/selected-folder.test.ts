@@ -192,7 +192,7 @@ test("each role keeps its access in a selected folder, and NEXUS's own programs 
     assert.equal(existsSync(join(reviewer.root, "node_modules")), false);
     assert.throws(() => reviewer.writeFile("src/index.js", "x"), (e: NexusError) => e.code === "PERMISSION_DENIED");
     await reviewer.close();
-    assert.deepEqual(everything(root), before, "reading and reviewing changed nothing");
+    assert.deepEqual(new Map([...everything(root)].filter(([path]) => !path.startsWith(".nexus/"))), before, "reading and reviewing changed nothing of the owner's");
     // Implementer: writes the work, in the folder itself; not the repository, not the dependencies.
     const implementer = await t.host.openSession(owner("P1", "implementer"));
     assert.equal(implementer.root, used);
@@ -215,7 +215,7 @@ test("each role keeps its access in a selected folder, and NEXUS's own programs 
     const after = everything(root);
     assert.equal(after.get("src/two.js")?.startsWith(Buffer.from("export const two = 2;\n").toString("hex")), true);
     after.delete("src/two.js");
-    assert.deepEqual(after, before, "but for the one file written, the folder, its repository and its dependencies are as they were");
+    assert.deepEqual(new Map([...after].filter(([path]) => !path.startsWith(".nexus/"))), before, "but for the one file written, the folder, its repository and its dependencies are as they were");
     assert.equal(existsSync(join(t.root, "git", "P1.git")), false, "no repository of NEXUS's own was made for it");
   } finally { await t.cleanup(); }
 });

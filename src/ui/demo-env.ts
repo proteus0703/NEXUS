@@ -114,12 +114,12 @@ export async function createDemoEnv(opts: { dir?: string; fresh?: boolean; delay
   if (seeding) withTransaction(db, () => { markDisposableDemo(db); db.prepare("INSERT INTO meta(key,value) VALUES(?,'true')").run(SEEDING_KEY); });
 
   let delay = 0;
-  /** The seeded blocked assignment gets malformed implementer output on its first attempt only (decided from the persisted record). */
+  /** The seeded blocked assignment gets malformed output twice, the answer and its repair, and then works (decided from the persisted record). */
   const override = async (req: AgentRequest): Promise<AgentResponse | undefined> => {
     if (delay > 0) await think(req);
     if (req.step === "IMPLEMENTATION" && req.projectId === "DEMO-1" && req.assignmentId === "A-4") {
       const n = getRow<{ c: number }>(db, "SELECT count(*) c FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='IMPLEMENTATION'", req.projectId, req.assignmentId)?.c ?? 0;
-      if (n <= 1) return { status: "completed", turns: 1, output: { note: "synthetic malformed output: this is not an implementation report" } };
+      if (n <= 2) return { status: "completed", turns: 1, output: { note: "synthetic malformed output: this is not an implementation report" } };
     }
     return undefined;
   };
@@ -287,7 +287,8 @@ async function seedProjects(env: DemoEnv): Promise<void> {
 
   project("DEMO-3", "Search service", "preset-anthropic", ["A search returns every item whose name contains the query.", "An empty query returns nothing."], { runTimeoutMs: 12 * 3_600_000 });
   const search = await planned("DEMO-3", "Query matching");
-  await engine.step("DEMO-3", search); // implemented; the independent review is next
+  await engine.step("DEMO-3", search); // implemented
+  await engine.step("DEMO-3", search); // the Architect's review instructions; the independent review is next
 
   project("DEMO-4", "Config loader", "preset-local", ["Settings are read from one file.", "A missing setting is reported by name."]);
   await planned("DEMO-4", "Load settings");

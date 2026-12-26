@@ -1,6 +1,6 @@
 // Test-kit only: builds an Engine with simulated agents and a synthetic owner.
 import { openDb, type Db } from "../src/db.ts";
-import { Engine } from "../src/engine.ts";
+import { Engine, type EngineHooks } from "../src/engine.ts";
 import { SimulatedArchitect, SimulatedImplementer, SimulatedReviewer, type SimOptions } from "../src/simulated.ts";
 import type { ProjectConfig } from "../src/registry.ts";
 import { SyntheticAuthenticator, SYNTHETIC_OWNER } from "./synthetic.ts";
@@ -12,6 +12,7 @@ export interface RigOptions {
   impl?: SimOptions;
   rev?: SimOptions & { verdicts?: Array<"pass" | "fail"> };
   skipProject?: boolean;
+  hooks?: EngineHooks;
 }
 export function rig(opts: RigOptions = {}) {
   const db = opts.db ?? openDb(opts.path ?? ":memory:");
@@ -19,7 +20,7 @@ export function rig(opts: RigOptions = {}) {
   const architect = new SimulatedArchitect(AGENTS.architect, opts.arch ?? {});
   const implementer = new SimulatedImplementer(AGENTS.implementer, opts.impl ?? {});
   const reviewer = new SimulatedReviewer(AGENTS.reviewer, opts.rev ?? {});
-  const engine = new Engine({
+  const engine = new Engine({ ...(opts.hooks ? { hooks: opts.hooks } : {}),
     db, agents: [architect, implementer, reviewer], authenticator: new SyntheticAuthenticator(), now,
   });
   const projectId = opts.projectId ?? "P-1";

@@ -44,16 +44,16 @@ test("requirements to accepted candidate, with a defect found, corrected and ver
 
     const history = w.engine.history(P, a.id)!;
     assert.deepEqual(history.runs.map((r) => [r.step, r.status]), [
-      ["ARCHITECTURE_ASSESSMENT", "completed"], ["IMPLEMENTATION", "completed"], ["INDEPENDENT_REVIEW", "completed"],
-      ["CORRECTION", "completed"], ["INDEPENDENT_REVIEW", "completed"], ["ARCHITECT_ASSESSMENT", "completed"],
+      ["ARCHITECTURE_ASSESSMENT", "completed"], ["IMPLEMENTATION", "completed"], ["VERIFICATION_BRIEFING", "completed"], ["INDEPENDENT_REVIEW", "completed"],
+      ["ARCHITECT_ASSESSMENT", "completed"], ["CORRECTION", "completed"], ["VERIFICATION_BRIEFING", "completed"], ["INDEPENDENT_REVIEW", "completed"], ["ARCHITECT_ASSESSMENT", "completed"],
     ]);
     const runs = w.store.runs();
     assert.deepEqual(runs.map((r) => r.runId), history.runs.map((r) => r.id), "the provider record names the engine's own runs");
     assert.deepEqual(runs.map((r) => [r.role, r.status]), [
-      ["architect", "completed"], ["implementer", "completed"], ["reviewer", "completed"],
-      ["implementer", "completed"], ["reviewer", "completed"], ["architect", "completed"],
+      ["architect", "completed"], ["implementer", "completed"], ["architect", "completed"], ["reviewer", "completed"],
+      ["architect", "completed"], ["implementer", "completed"], ["architect", "completed"], ["reviewer", "completed"], ["architect", "completed"],
     ]);
-    const [, built, review, corrected, verified, assessed] = runs as [unknown, typeof runs[0], typeof runs[0], typeof runs[0], typeof runs[0], typeof runs[0]];
+    const [built, review, corrected, verified, assessed] = [1, 3, 5, 7, 8].map((i) => runs[i]!) as [typeof runs[0], typeof runs[0], typeof runs[0], typeof runs[0], typeof runs[0]];
 
     // 3. The Implementer used NEXUS's tools, and nothing else.
     assert.deepEqual(done(w, built.runId), ["write_file", "write_file", "write_file", "run_tests"]);
@@ -64,15 +64,15 @@ test("requirements to accepted candidate, with a defect found, corrected and ver
     assert.deepEqual(done(w, review.runId), ["list_files", "read_file", "read_file", "run_tests"]);
 
     // 5 and 6. A deterministic finding, and a correction that answers it.
-    assert.deepEqual(history.findings.map((f) => [f.findingId, f.severity, f.requirementIds]), [["F-1", "blocking", ["R-2"]]]);
+    assert.deepEqual(history.findings.map((f) => [f.findingId, f.severity, f.requirementIds]), [["F-1", "blocking", ["R-2"]], ["VERIFY-R-2", "blocking", ["R-2"]]], "the Reviewer's finding and the Architect's judgement of it");
     assert.equal(history.candidates.length, 2);
     assert.notEqual(corrected.workspaceDigest, built.workspaceDigest);
     assert.match(w.read("src/greet.js"), /name\.trim\(\) === ""/);
 
     // 7 and 8. The Reviewer verifies the correction; the Architect verifies the requirements.
     assert.equal(verified.workspaceDigest, corrected.workspaceDigest);
-    assert.equal((history.runs[4]!.output as { verdict: string }).verdict, "pass");
-    assert.equal((history.runs[5]!.output as { overall: string }).overall, "pass");
+    assert.equal((history.runs[7]!.output as { verdict: string }).verdict, "pass");
+    assert.equal((history.runs[8]!.output as { overall: string }).overall, "pass");
     assert.equal(assessed.workspaceDigest, corrected.workspaceDigest);
 
     // 9. The owner accepts the candidate.
@@ -80,7 +80,7 @@ test("requirements to accepted candidate, with a defect found, corrected and ver
     assert.equal(w.engine.get(P, a.id)!.state, "ACCEPTED");
 
     // Nothing sent to the provider names where anything is on this computer.
-    assert.equal(w.prompts.length, 6);
+    assert.equal(w.prompts.length, 9);
     for (const prompt of w.prompts) {
       for (const form of [w.dir, w.dir.replaceAll("\\", "/"), JSON.stringify(w.dir).slice(1, -1)]) assert.ok(!prompt.includes(form), "a host path was sent");
     }
@@ -96,7 +96,7 @@ test("requirements to accepted candidate, with a defect found, corrected and ver
     assert.deepEqual(w.store.recover(), []);
     assert.deepEqual(record(), before);
     assert.equal(before.history!.decisions.filter((d) => d.outcome === "accepted").length >= 2, true);
-    assert.equal(before.usage.reports, 6);
+    assert.equal(before.usage.reports, 9);
   });
 });
 
@@ -177,7 +177,7 @@ for (const control of ["halt", "pause"] as const) {
       else w.engine.resumeProject(SYNTHETIC_OWNER, P);
       assert.equal(w.store.runs().length, 2);
       delete w.scenarios.implementer;
-      assert.equal((await w.engine.step(P, a.id)).assignment.state, "INDEPENDENT_REVIEW");
+      assert.equal((await w.engine.step(P, a.id)).assignment.state, "VERIFICATION_BRIEFING");
     });
   });
 }
@@ -212,7 +212,7 @@ test("requests that leave the workspace are refused and recorded, and nothing is
     answer(w.engine, P, a.id);
     w.scenarios.implementer = "escape";
     const s = (await w.engine.step(P, a.id)).assignment;
-    assert.equal(s.state, "INDEPENDENT_REVIEW", s.blockReason ?? "");
+    assert.equal(s.state, "VERIFICATION_BRIEFING", s.blockReason ?? "");
     assert.deepEqual(codes(w, last(w).runId), ["read_file PATH_REFUSED", "write_file PATH_REFUSED"]);
   });
 });
@@ -225,6 +225,7 @@ test("a reviewer that tries to write is stopped, and the history says why", asyn
     await w.engine.runToWait(P, a.id);
     answer(w.engine, P, a.id);
     await w.engine.step(P, a.id);
+    await w.engine.step(P, a.id); // the Architect's instructions to the Reviewer
     const before = w.read("src/greet.js");
     w.scenarios.reviewer = "overreach";
     const s = (await w.engine.step(P, a.id)).assignment;
@@ -244,6 +245,7 @@ test("a candidate that changed after the implementer reported it is not reviewed
     await w.engine.runToWait(P, a.id);
     answer(w.engine, P, a.id);
     await w.engine.step(P, a.id);
+    await w.engine.step(P, a.id); // the Architect's instructions to the Reviewer
     writeFileSync(join(w.root, "src", "greet.js"), "export const greet = () => ({ ok: true, message: \"changed behind NEXUS's back\" });\n");
     const started = w.started();
     const s = (await w.engine.step(P, a.id)).assignment;
@@ -284,8 +286,8 @@ test("each role has a connection, model and reasoning setting of its own, each a
     s = await w.engine.runToWait(P, a.id);
     assert.equal(s.state, "AWAITING_OWNER_APPROVAL", s.blockReason ?? "");
     assert.deepEqual(w.store.runs().filter((r) => r.status === "completed").map((r) => [r.role, r.connectionId]), [
-      ["architect", "CONN-synthetic"], ["implementer", "CONN-synthetic"], ["reviewer", "CONN-review"],
-      ["implementer", "CONN-synthetic"], ["reviewer", "CONN-review"], ["architect", "CONN-synthetic"],
+      ["architect", "CONN-synthetic"], ["implementer", "CONN-synthetic"], ["architect", "CONN-synthetic"], ["reviewer", "CONN-review"], ["architect", "CONN-synthetic"],
+      ["implementer", "CONN-synthetic"], ["architect", "CONN-synthetic"], ["reviewer", "CONN-review"], ["architect", "CONN-synthetic"],
     ]);
   });
 });

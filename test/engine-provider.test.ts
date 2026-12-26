@@ -53,7 +53,7 @@ test("a run that could not begin, and has a question for the owner, is not count
   }
   await engine.step("P-1", a.id);
   const history = engine.history("P-1", a.id)!;
-  assert.equal(history.assignment.state, "INDEPENDENT_REVIEW", history.assignment.blockReason ?? "");
+  assert.equal(history.assignment.state, "VERIFICATION_BRIEFING", history.assignment.blockReason ?? "");
   assert.deepEqual(history.runs.filter((r) => r.step === "IMPLEMENTATION").map((r) => [r.status, r.attempt]), [["blocked", 1], ["blocked", 1], ["blocked", 1], ["completed", 1]]);
   db.close();
 });

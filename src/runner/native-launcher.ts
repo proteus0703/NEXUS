@@ -14,9 +14,11 @@ import { closeSync, existsSync, mkdtempSync, openSync, readSync, realpathSync, r
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { ANSWER_SCHEMA_FILE, type NativeLauncher, type NativeProcess } from "../adapters/claude-code/native-adapter.ts";
 import { NexusError } from "../errors.ts";
+import { MARKER_FILE } from "../execution/owned.ts";
 import { baseEnv, systemTool, TREE_NOT_ENDED, answers, type ProcessResult, type ProcessSupervisor } from "../execution/process.ts";
 import type { Owner } from "../execution/types.ts";
 import { lines } from "./process-adapter.ts";
+import { providerStorage } from "./storage.ts";
 
 /** All a run's output may come to; the stream reader has its own, smaller limits. Past it the program is ended. */
 const OUTPUT_LIMIT = 64 * 1024 * 1024;
@@ -159,7 +161,8 @@ export function supervisorLauncher(o: SupervisorLauncherOptions): NativeLauncher
       let dir: string | undefined;
       if (spec.answerSchema !== undefined) {
         const temp = Object.entries(spec.env).find(([k]) => ["temp", "tmpdir"].includes(k.toLowerCase()))?.[1];
-        if (!temp || !isAbsolute(temp) || within(spec.cwd, temp)) throw new NexusError("PROVIDER_NOT_FOUND", "there is no temporary folder outside the project for the schema of the answer");
+        // Outside the work, or in the project's own storage folder, which is no part of it.
+        if (!temp || !isAbsolute(temp) || (within(spec.cwd, temp) && !existsSync(join(spec.cwd, relative(spec.cwd, temp).split(sep)[0]!, MARKER_FILE)))) throw new NexusError("PROVIDER_NOT_FOUND", "there is no temporary folder outside the project for the schema of the answer");
         dir = mkdtempSync(join(temp, "nexus-answer-schema-"));
       }
       const drop = (): void => { if (dir !== undefined) try { rmSync(dir, { recursive: true, force: true }); } catch { /* a leftover in the temporary folder holds no secret */ } };
@@ -182,7 +185,7 @@ export function supervisorLauncher(o: SupervisorLauncherOptions): NativeLauncher
         lines: lines(handle),
         // A program that did not simply exit (timeout, stop, limit, could not start) has no exit code: the outcome is said in `signal`.
         exited: cleaned.then(({ r, c }) => ({
-          code: r.outcome === "exited" ? r.exitCode : null, cleanup: c.state, cleanupNote: c.note,
+          code: r.outcome === "exited" ? r.exitCode : null, errors: r.stderr, cleanup: c.state, cleanupNote: c.note,
           signal: r.outcome === "exited" ? null : `${r.outcome}${r.reason ? `: ${r.reason}` : ""}`.slice(0, 160),
         })),
         // Rejects when the program or something found to descend from it may still be running: the run is then reported as not confirmed.
@@ -204,4 +207,18 @@ export async function askProgram(o: SupervisorLauncherOptions, name: ProgramName
   const executable = (o.program ?? findProgram)(env, cwd, name);
   const r = await o.supervisor.start({ internal: true, executable, args, cwd: dirname(executable), env, owner: o.owner, kind: "tool", timeoutMs: 15_000 }).done;
   return { code: r.outcome === "exited" ? r.exitCode : null, out: `${r.stdout}\n${r.stderr}`.slice(0, 4_000) };
+}
+
+/** A launcher whose programs keep their temporary files in the project. A run's temporary folder goes once its programs are seen gone. */
+export function launchInProject(launcher: NativeLauncher, prepare: () => string, runId: string): NativeLauncher {
+  return {
+    launch(spec) {
+      const storage = providerStorage(prepare(), runId);
+      const set = new Set(Object.keys(storage.env).map((name) => name.toLowerCase()));
+      const env = { ...Object.fromEntries(Object.entries(spec.env).filter(([name]) => !set.has(name.toLowerCase()))), ...storage.env };
+      const running = launcher.launch({ ...spec, env });
+      void running.exited.then((r) => { if (r.cleanup !== "uncertain") storage.drop(); }, () => undefined);
+      return running;
+    },
+  };
 }

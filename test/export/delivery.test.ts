@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import type { AgentRequest, AgentResponse } from "../../src/agents.ts";
 import { buildEvidencePackage } from "../../src/export/package.ts";
 import { SimulatedArchitect, SimulatedImplementer } from "../../src/simulated.ts";
-import { answer, rig, type Rig } from "../../testkit/rig.ts";
+import { answer, rig, type Rig, SYNTHETIC_OWNER } from "../../testkit/rig.ts";
 import { unzip } from "./helpers.ts";
 
 const WRONG = "the start step names a file that does not exist";
@@ -26,6 +26,13 @@ function exported(r: Rig): { a: Assignment; html: string } {
   const files = unzip(buildEvidencePackage({ db: r.db, projectId: r.projectId, now: () => new Date("2026-12-23T12:00:00Z") }).bytes);
   return { a: (JSON.parse(files.get("evidence.json")!.toString("utf8")) as { assignments: Assignment[] }).assignments[0]!, html: files.get("report.html")!.toString("utf8") };
 }
+
+test("a report says nothing of a correction limit that is not set", () => {
+  const r = rig();
+  r.engine.setExecutionPolicy(SYNTHETIC_OWNER, r.projectId, { maxCorrectionCycles: null });
+  r.create();
+  assert.doesNotMatch(exported(r).html, /of null|null of/);
+});
 
 const blocked: AgentResponse = { status: "blocked", turns: 1, output: null, reason: "stopped for the test" } as AgentResponse;
 const changed = (agent: { run(q: AgentRequest): Promise<AgentResponse> }, q: AgentRequest, change: (doc: Record<string, unknown>) => void) =>
@@ -110,5 +117,8 @@ test("a Reviewer's finding is attributed to the Reviewer", async () => {
   r.engine.start(r.projectId, id);
   await r.engine.runToWait(r.projectId, id); answer(r.engine, r.projectId, id); await r.engine.runToWait(r.projectId, id);
   const { a } = exported(r);
-  assert.ok(a.findings.length > 0 && a.findings.every((f) => f.raisedBy === "reviewer" && f.outstanding === null && f.resolvedByRunId === null));
+  // The Architect's judgement of the same defect is attributed to the Architect, and never to the Reviewer.
+  const own = a.findings.filter((f) => f.raisedBy === "reviewer");
+  assert.ok(own.length > 0 && own.every((f) => f.outstanding === null && f.resolvedByRunId === null));
+  assert.ok(a.findings.every((f) => f.raisedBy === "reviewer" || f.raisedBy === "architect"));
 });

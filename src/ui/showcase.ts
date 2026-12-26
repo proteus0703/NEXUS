@@ -4,6 +4,7 @@
  * no model, CLI or network, writes no file, and every code sample says that it is a sample. Verification evidence is left
  * exactly as the simulated agents produce it.
  */
+import { simulatedChecks } from "../simulated.ts";
 import type { AgentAdapter, AgentRequest, AgentResponse, Role } from "../agents.ts";
 import type { ImplementationAssignment, ImplementationReport, ReviewFindings } from "../documents.ts";
 
@@ -118,7 +119,7 @@ function narrate(req: AgentRequest, response: AgentResponse, title: string): Age
       ...f, requirementIds: requirement ? [requirement] : f.requirementIds,
       description: "A name made of only spaces passes the empty check, so it is not refused. Trim the name before checking it.",
     }));
-    return { ...response, output: { ...review, findings } satisfies ReviewFindings };
+    return { ...response, output: { ...review, findings, checks: simulatedChecks(req.input.requirements, findings) } satisfies ReviewFindings };
   }
   return response;
 }

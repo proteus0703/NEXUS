@@ -3,9 +3,9 @@
  * Unknown fields are rejected; approval-like fields are reported as SELF_APPROVAL_ATTEMPT.
  */
 import type {
-  CorrectionRequest, DocumentTypes, ImplementationAssignment, ImplementationReport, OwnerApprovalRequest, ReviewFindings, VerificationResult, DecisionResult,
+  CorrectionRequest, DocumentTypes, ImplementationAssignment, ImplementationReport, OwnerApprovalRequest, ReviewFindings, VerificationResult, DecisionResult, ContinuationResult, ReviewBrief,
 } from "./documents.ts";
-import { DELIVERY_KINDS, DELIVERY_REACH } from "./documents.ts";
+import { CARRIED_KINDS, DELIVERY_KINDS, DELIVERY_REACH } from "./documents.ts";
 
 export type SchemaName = keyof DocumentTypes;
 
@@ -26,7 +26,7 @@ const FORBIDDEN_KEY = /(accept|approv|decision|sign[_-]?off|authori[sz]|verdict_
 const str = (o: { max?: number; pattern?: RegExp } = {}): Check => (v, p, e) => {
   if (typeof v !== "string") { err(e, p, "TYPE", "expected string"); return undefined; }
   if (v.trim().length === 0) { err(e, p, "LENGTH", "must not be empty"); return undefined; }
-  if (v.length > (o.max ?? 2000)) { err(e, p, "LENGTH", `longer than ${o.max ?? 2000}`); return undefined; }
+  if (o.max !== undefined && v.length > o.max) { err(e, p, "LENGTH", `longer than ${o.max}`); return undefined; }
   if (o.pattern && !o.pattern.test(v)) { err(e, p, "PATTERN", `does not match ${o.pattern}`); return undefined; }
   return v;
 };
@@ -52,10 +52,9 @@ const opt = (check: Check): Optional => ({ optional: true, check });
 /** An optional field a provider may leave empty: "", spaces or null are the same as leaving it out. The run keeps what was answered. */
 const optBlank = (check: Check): Optional => ({ optional: true, check, blankIsAbsent: true });
 const blank = (v: unknown): boolean => v === null || (typeof v === "string" && v.trim() === "");
-const arr = (item: Check, o: { min?: number; max?: number } = {}): Check => (v, p, e) => {
+const arr = (item: Check, o: { min?: number } = {}): Check => (v, p, e) => {
   if (!Array.isArray(v)) { err(e, p, "TYPE", "expected array"); return undefined; }
   if (v.length < (o.min ?? 0)) { err(e, p, "LENGTH", `needs at least ${o.min} item(s)`); }
-  if (v.length > (o.max ?? 500)) { err(e, p, "LENGTH", `at most ${o.max ?? 500} item(s)`); return undefined; }
   return v.map((x, i) => item(x, join(p, i), e));
 };
 const obj = <T = Record<string, unknown>>(shape: Record<string, Check | Optional>, refine?: (v: T, p: string, e: SchemaError[]) => void): Check =>
@@ -67,7 +66,6 @@ const obj = <T = Record<string, unknown>>(shape: Record<string, Check | Optional
     for (const key of Object.keys(src)) {
       if (Object.hasOwn(shape, key)) continue;
       if (FORBIDDEN_KEY.test(key)) err(e, join(p, key), "SELF_APPROVAL_ATTEMPT", `approval-like field "${key}" is not permitted in agent output`);
-      else err(e, join(p, key), "UNKNOWN_FIELD", `unknown field "${key}"`);
     }
     for (const [key, spec] of Object.entries(shape)) {
       const optional = (spec as Optional).optional === true;
@@ -86,10 +84,10 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const id = () => str({ max: 96, pattern: ID });
 const digest = () => str({ max: 71, pattern: DIGEST });
-const text = (max = 2000) => str({ max });
-const evidence = obj({ kind: oneOf(["file", "test", "log", "note"]), ref: str({ max: 500 }) });
-const evidenceList = arr(evidence, { min: 1, max: 50 });
-const requirementIds = arr(id(), { min: 1, max: 100 });
+const text = () => str();
+const evidence = obj({ kind: oneOf(["file", "test", "log", "note"]), ref: str() });
+const evidenceList = arr(evidence, { min: 1 });
+const requirementIds = arr(id(), { min: 1 });
 
 const unique = <T>(items: T[], key: (x: T) => string, p: string, e: SchemaError[], what: string) => {
   const seen = new Set<string>();
@@ -102,22 +100,22 @@ const unique = <T>(items: T[], key: (x: T) => string, p: string, e: SchemaError[
 
 // An address of this computer and nothing else: a link the owner may be offered leads nowhere outside it.
 export const LOCAL_ADDRESS = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?(\/[^\s]*)?$/;
-const lines = (min = 0): Check => arr(text(500), { min, max: 30 });
+const lines = (min = 0): Check => arr(text(), { min });
 const delivery = obj({
-  kind: oneOf(DELIVERY_KINDS), summary: text(1000), reach: oneOf(DELIVERY_REACH),
+  kind: oneOf(DELIVERY_KINDS), summary: text(), reach: oneOf(DELIVERY_REACH),
   // Any address is recorded as given; only one of this computer is ever offered as a link (ui/delivery.ts).
-  entry: optBlank(str({ max: 300 })), address: optBlank(str({ max: 200 })),
+  entry: optBlank(str()), address: optBlank(str()),
   prerequisites: lines(), install: lines(), launch: lines(1), use: lines(1), limitations: lines(),
 });
 
 const implementationReport: Check = obj<ImplementationReport>({
   schema: lit("nexus.implementation-report/1"),
   assignmentId: id(), sessionId: id(), status: lit("completed"), summary: text(),
-  changes: arr(obj({ path: str({ max: 300 }), description: text(500) }), { max: 500 }),
+  changes: arr(obj({ path: str(), description: text() })),
   requirementCoverage: arr(obj({
     requirementId: id(), status: oneOf(["implemented", "partial", "not_implemented"]), evidence: evidenceList,
-  }), { min: 1, max: 200 }),
-  findingResponses: opt(arr(obj({ findingId: id(), response: oneOf(["fixed", "disputed"]), rationale: text(1000) }), { max: 200 })),
+  }), { min: 1 }),
+  findingResponses: opt(arr(obj({ findingId: id(), response: oneOf(["fixed", "disputed"]), rationale: text() }))),
   delivery: opt(delivery),
 }, (v, p, e) => {
   unique(v.requirementCoverage, (c) => c.requirementId, join(p, "requirementCoverage"), e, "requirement id");
@@ -132,10 +130,10 @@ const SCHEMAS: Record<SchemaName, Check> = {
     assignmentId: id(), projectId: id(),
     requirementsSnapshot: obj({ id: id(), version: int({ min: 1 }), digest: digest() }),
     summary: text(),
-    tasks: arr(obj({ id: id(), description: text(), requirementIds }), { min: 1, max: 100 }),
-    workspace: obj({ root: str({ max: 500 }), allowedPaths: arr(str({ max: 300 }), { min: 1, max: 100 }) }),
-    capabilities: opt(arr(obj({ command: str({ max: 500 }), why: str({ max: 300 }) }), { min: 0, max: 20 })),
-    verification: opt(arr(obj({ command: str({ max: 500 }), why: str({ max: 300 }) }), { min: 0, max: 10 })),
+    tasks: arr(obj({ id: id(), description: text(), requirementIds }), { min: 1 }),
+    workspace: obj({ root: str(), allowedPaths: arr(str(), { min: 1 }) }),
+    capabilities: opt(arr(obj({ command: str(), why: str() }), { min: 0 })),
+    verification: opt(arr(obj({ command: str(), why: str() }), { min: 0 })),
   }, (v, p, e) => unique(v.tasks, (t) => t.id, join(p, "tasks"), e, "task id")),
 
   reviewFindings: obj<ReviewFindings>({
@@ -143,7 +141,10 @@ const SCHEMAS: Record<SchemaName, Check> = {
     assignmentId: id(), sessionId: id(), candidateId: id(), verdict: oneOf(["pass", "fail"]),
     findings: arr(obj({
       id: id(), severity: oneOf(["blocking", "non_blocking"]), requirementIds, description: text(), evidence: evidenceList,
-    }), { max: 200 }),
+    })),
+    // Optional: records and agents of earlier versions give neither.
+    checks: opt(arr(obj({ requirementId: id(), result: oneOf(["met", "unmet", "unverified"]), method: text(), evidence: evidenceList }))),
+    notPerformed: opt(arr(text())),
   }, (v, p, e) => {
     unique(v.findings, (f) => f.id, join(p, "findings"), e, "finding id");
     const blocking = v.findings.filter((f) => f.severity === "blocking").length;
@@ -154,30 +155,44 @@ const SCHEMAS: Record<SchemaName, Check> = {
   correctionRequest: obj<CorrectionRequest>({
     schema: lit("nexus.correction-request/1"),
     assignmentId: id(), sessionId: id(), candidateId: id(),
-    cycle: int({ min: 1 }), maxCycles: int({ min: 1 }),
+    cycle: int({ min: 1 }), maxCycles: int({ min: 1 }), instructions: optBlank(text()),
     // Long enough for everything an Architect's assessment may cite (50 items of 500 characters), so that none of it is cut.
-    blockingFindings: arr(obj({ id: id(), requirementIds, description: text(40_000) }), { min: 1, max: 200 }),
+    blockingFindings: arr(obj({ id: id(), requirementIds, description: text() }), { min: 1 }),
   }, (v, p, e) => {
     if (v.cycle > v.maxCycles) err(e, join(p, "cycle"), "CONSISTENCY", "cycle exceeds maxCycles");
   }),
 
+  reviewBrief: obj<ReviewBrief>({ schema: lit("nexus.review-brief/1"), assignmentId: id(), sessionId: id(), candidateId: id(), instructions: text() }),
+
+  continuationResult: obj<ContinuationResult>({
+    schema: lit("nexus.continuation-result/1"),
+    assignmentId: id(), sessionId: id(),
+    next: oneOf(["continue", "owner"]), reason: text(), guidance: optBlank(text()),
+  }),
   decisionResult: obj<DecisionResult>({
     schema: lit("nexus.decision-result/1"),
     assignmentId: id(), sessionId: id(), candidateId: id(),
-    decisions: arr(obj({ requestId: id(), decision: oneOf(["allow", "refuse", "escalate"]), reason: text(500), instruction: optBlank(text(500)) }), { min: 1, max: 200 }),
+    decisions: arr(obj({ requestId: id(), decision: oneOf(["allow", "refuse", "escalate"]), reason: text(), instruction: optBlank(text()) }), { min: 1 }),
   }, (v, p, e) => unique(v.decisions, (d) => d.requestId, join(p, "decisions"), e, "request id")),
 
   verificationResult: obj<VerificationResult>({
     schema: lit("nexus.verification-result/1"),
     assignmentId: id(), sessionId: id(), candidateId: id(), overall: oneOf(["pass", "fail"]),
-    results: arr(obj({ requirementId: id(), result: oneOf(["met", "unmet", "unverified"]), cause: optBlank(oneOf(["implementation", "operational", "unclear"])), evidence: evidenceList }), { min: 1, max: 200 }),
+    results: arr(obj({ requirementId: id(), result: oneOf(["met", "unmet", "unverified"]), cause: optBlank(oneOf(["implementation", "operational", "unclear"])), evidence: evidenceList }), { min: 1 }),
     delivery: opt(obj({ result: oneOf(["met", "unmet", "unverified"]), cause: optBlank(oneOf(["implementation", "operational", "unclear"])), evidence: evidenceList })),
     accessProblem: optBlank(text()),
     ownerDecision: optBlank(text()),
+    progress: optBlank(text()),
+    reviewDisagreement: optBlank(text()),
+    carried: opt(arr(obj({ kind: oneOf(CARRIED_KINDS), note: text() }))),
+    instructions: optBlank(text()),
   }, (v, p, e) => {
     unique(v.results, (r) => r.requirementId, join(p, "results"), e, "requirement id");
-    const allMet = v.results.every((r) => r.result === "met") && (v.delivery === undefined || v.delivery.result === "met");
-    if ((v.overall === "pass") !== allMet) err(e, join(p, "overall"), "CONSISTENCY", "overall must be pass exactly when every requirement is met, and the delivery instructions where they are judged");
+    // A pass may leave a requirement unverified only with what stood in the way said: the owner is shown it and decides.
+    const judged = [...v.results, ...(v.delivery ? [v.delivery] : [])];
+    const allMet = judged.every((r) => r.result === "met");
+    const passable = judged.every((r) => r.result !== "unmet") && (allMet || v.accessProblem !== undefined);
+    if (v.overall === "pass" ? !passable : allMet) err(e, join(p, "overall"), "CONSISTENCY", "overall is fail where a requirement is unmet, and pass where all are met or the unverified ones are explained in accessProblem");
   }),
 
   ownerApprovalRequest: obj<OwnerApprovalRequest>({
@@ -186,8 +201,8 @@ const SCHEMAS: Record<SchemaName, Check> = {
     projectId: id(), assignmentId: id(), requirementsSnapshotDigest: digest(),
     candidateId: nullable(id()), candidateDigest: nullable(digest()),
     requestedDecision: id(), highImpact: bool(),
-    allowedVerdicts: arr(oneOf(["approve", "reject"]), { min: 1, max: 2 }),
-    summary: text(), evidence: arr(evidence, { max: 50 }), createdAt: str({ max: 40 }),
+    allowedVerdicts: arr(oneOf(["approve", "reject"]), { min: 1 }),
+    summary: text(), evidence: arr(evidence), createdAt: str(),
   }, (v, p, e) => {
     if ((v.candidateId === null) !== (v.candidateDigest === null)) err(e, join(p, "candidateId"), "CONSISTENCY", "candidateId and candidateDigest must both be set or both be null");
     if (v.kind === "ACCEPTANCE" && v.candidateId === null) err(e, join(p, "candidateId"), "CONSISTENCY", "an acceptance request must name a candidate");
@@ -195,9 +210,9 @@ const SCHEMAS: Record<SchemaName, Check> = {
 
   reviewRequest: obj({
     schema: lit("nexus.review-request/1"),
-    assignmentId: id(), sessionId: id(), candidateId: id(),
+    assignmentId: id(), sessionId: id(), candidateId: id(), instructions: opt(text()),
     report: implementationReport,
-    requirements: arr(obj({ id: id(), text: text() }), { min: 1, max: 200 }),
+    requirements: arr(obj({ id: id(), text: text() }), { min: 1 }),
   }),
 };
 

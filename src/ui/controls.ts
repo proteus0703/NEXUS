@@ -21,6 +21,8 @@ export interface ControlInputs {
   /** The whole project is halted or paused. The engine refuses work in it either way. */
   projectHalted?: boolean;
   projectPaused?: boolean;
+  /** The engine would let the owner end it unfinished. */
+  abandonable?: boolean;
 }
 
 export function deriveControls(i: ControlInputs): Controls {
@@ -55,6 +57,7 @@ export function deriveControls(i: ControlInputs): Controls {
     approve: decisionOpen,
     reject: req !== null && (decisionOpen || awaitingConfirmation),
     confirm: awaitingConfirmation && i.confirmable,
+    abandon: i.abandonable === true,
     notes,
   };
 }

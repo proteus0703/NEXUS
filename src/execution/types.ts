@@ -93,6 +93,8 @@ export interface BrowserLaunchOptions {
   evidenceDir: string;
   /** Evidence file paths are reported relative to this. */
   executionRoot: string;
+  /** Where the profile is when it is not inside the execution root: a selected project's storage folder. */
+  profileRoot?: string;
   headless: boolean;
   /** Origins the browser may load. Read at every request, so a server started later is covered. */
   allowedOrigins: () => readonly string[];

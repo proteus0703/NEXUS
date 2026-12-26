@@ -36,7 +36,9 @@ export interface DeliveryView {
 /** One reason an assignment is not going on, and what the owner can do about it. */
 export interface StopView { what: string; next: string; at: string | null }
 /** Finished work of a run that was cut off. `cannot` says why it cannot be taken now; null when it can. */
-export interface FinishedWorkView { runId: string; role: Role; step: string; at: string; turns: number | null; usable: boolean; cannot: string | null; refused?: string }
+export interface FinishedWorkView { runId: string; role: Role; step: string; at: string; turns: number | null; usable: boolean; cannot: string | null; refused?: string;
+  /** Why the step cannot be allowed to run again from where the assignment stands; null when it can. */
+  cannotRunAgain?: string | null }
 export interface StepTimeView { ms: number; text: string; setBy: "role" | "project" | "installation"; requestedMs: number }
 export interface TimeLimitsView {
   maxMs: number; maxText: string; projectMs: number;
@@ -85,7 +87,7 @@ export interface AssignmentSummary {
   id: string; title: string; state: string; blockReason: string | null; runCount: number; updatedAt: string;
   pendingDecision: string | null; pendingStatus: string | null;
   running: boolean;
-  correctionCycle: number; maxCorrectionCycles: number;
+  correctionCycle: number; maxCorrectionCycles: number | null;
   /** The role whose run is in flight, or null. */
   activeRole: Role | null;
   /** Time agents spent on this assignment's recorded runs, including a run in flight, in milliseconds. */
@@ -97,7 +99,7 @@ export interface AssignmentSummary {
   waiting: string | null;
 }
 export type ProjectStatus = "running" | "waiting" | "reviewing" | "paused" | "halted" | "completed" | "idle";
-export interface ProjectSettingsView { agentSlots: number; maxRuns: number; budgetUnits: number; budgetUsd?: number }
+export interface ProjectSettingsView { agentSlots: number; maxRuns: number | null; budgetUnits: number; budgetUsd?: number }
 /** NEXUS-10. A decision is what was to be sent to a program; no program reports a reasoning setting back. */
 export interface EffortChoiceView {
   runId: string; assignmentId: string; role: Role; step: string; modelId: string; at: string;
@@ -124,6 +126,9 @@ export interface ProjectSummary {
   status: ProjectStatus; running: number; pending: number; archived: boolean;
   halt: HaltView | null; paused: { at: string; scope: "project" | "global" } | null;
   team: Record<Role, RoleConfigView>; presetName: string | null; settings: ProjectSettingsView; timeLimits: TimeLimitsView;
+  /** The execution limits in force, and which of them the owner has set (policy.ts). Null: no limit. */
+  executionLimits: { limits: Record<string, number | null>; set: Record<string, number | null> };
+  artifactFolders: string[];
   runs: number; units: number; note: string | null;
   effort: EffortView;
   /**
@@ -141,7 +146,7 @@ export interface PendingSummary {
   highImpact: boolean; status: string; summary: string; createdAt: string;
   projectName: string; role: Role; impact: string;
 }
-export interface LimitsView { maxActiveProjects: number; maxAgentSlots: number; providerSlots: number; maxRunsTotal: number; budgetUnits: number }
+export interface LimitsView { maxActiveProjects: number; maxAgentSlots: number; providerSlots: number; maxRunsTotal: number | null; budgetUnits: number }
 export interface UsageView { running: number; queued: number; runs: number; units: number }
 /** A provider's own permission prompt that waits for the owner (Standard Mode, a mode that asks). */
 export interface ProviderPromptView { id: string; runId: string; connectionId: string; projectId: string; assignmentId: string; role: string; tool: string; detail: string; cut: boolean; askedAt: string; expiresAt: string }
@@ -226,6 +231,8 @@ export interface ActivityItem { at: string; source: "transition" | "request" | "
 export interface Controls {
   start: boolean; step: boolean; run: boolean; pause: boolean; resume: boolean; halt: boolean; clearHalt: boolean; recover: boolean;
   approve: boolean; reject: boolean; confirm: boolean;
+  /** An unfinished assignment that nothing is asked about can be ended. */
+  abandon: boolean;
   /** Hints only. The engine and the approval broker remain the authority and refuse anything illegal. */
   notes: string[];
 }
@@ -233,7 +240,7 @@ export interface Controls {
 export interface AssignmentCore {
   id: string; projectId: string; title: string; state: string; suspendedFrom: string | null; pausedBeforeHalt: boolean;
   interruptedRunId: string | null; retryState: string | null; blockReason: string | null;
-  correctionCycle: number; maxCorrectionCycles: number; runCount: number; currentCandidateId: string | null;
+  correctionCycle: number; maxCorrectionCycles: number | null; runCount: number; currentCandidateId: string | null;
   agents: { architect: string; implementer: string; reviewer: string }; createdAt: string; updatedAt: string;
   /** A run is in flight in this server process right now. */
   running: boolean;
@@ -267,6 +274,10 @@ export interface ControlPanel {
   finishedWork: FinishedWorkView[];
   /** A blocked assessment's findings can be sent to the Implementer (NXR-5). */
   correctable: boolean;
+  /** An execution limit ended the assignment, and the owner may reopen it. */
+  recoverable: boolean;
+  /** Files the runs made outside the plan that are still there, which the owner may have removed. */
+  leftovers: Array<{ path: string; sha256: string }>;
   /** Where the Implementer's provider asks for permission: whether the owner is away, and what was refused meanwhile (NXR-1). */
   unattended?: { on: boolean; refused: number };
   /** What the owner may delegate, or has, and every permission request with what became of it (NXR-1, NXR-2). */
@@ -287,7 +298,7 @@ export interface ControlPanel {
   activity: ActivityItem[];
 }
 export interface AssignmentModel {
-  project: { id: string; name: string; workspaceRoot: string; config: { maxCorrectionCycles: number; maxAgentRuns: number; maxTurnsPerRun: number; maxStepAttempts: number; runTimeoutMs: number } };
+  project: { id: string; name: string; workspaceRoot: string; config: { maxCorrectionCycles: number | null; maxAgentRuns: number | null; maxTurnsPerRun: number | null; maxStepAttempts: number | null; runTimeoutMs: number | null } };
   gate: GateView;
   panels: { architect: ArchitectPanel; implementer: ImplementerPanel; reviewer: ReviewerPanel; control: ControlPanel };
 }

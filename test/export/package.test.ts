@@ -31,6 +31,7 @@ async function world() {
       return {
         status: "completed", turns: 1, output: {
           schema: "nexus.review-findings/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId: req.input.candidateId, verdict: "fail",
+          checks: req.input.requirements.map((q) => ({ requirementId: q.id, result: q.id === "R-1" ? "unmet" as const : "met" as const, method: "Simulated.", evidence: [{ kind: "log" as const, ref: "simulated review" }] })),
           findings: [{ id: "F-1", severity: "blocking", requirementIds: ["R-1"], description: `${mark} finding <img src=x onerror=alert(1)> key ${KEY} in C:\\Users\\zquill\\secret\\a.txt, access ${ACCESS}, seen by zquill`, evidence: [{ kind: "note", ref: "note:1" }] }],
         },
       };
@@ -95,14 +96,14 @@ test("it records requirements and their versions, plans, implementations, review
     assert.equal(c.digestCheck, "matches");
     assert.ok(c.summary && c.changes.length === 1);
   }
-  assert.equal(a.findings.length, 1);
+  assert.equal(a.findings.length, 2, "the Reviewer's finding and the Architect's judgement of it");
   assert.equal(a.findings[0].severity, "blocking");
   assert.deepEqual(a.reviews.map((r: { verdict: string }) => r.verdict), ["fail", "pass"]);
   assert.equal(a.corrections.length, 1);
   assert.equal(a.corrections[0].fromCandidate, "A-1:c1");
   assert.equal(a.corrections[0].resultingCandidate, "A-1:c2");
   assert.equal(a.corrections[0].responses[0].response, "fixed");
-  assert.equal(a.assessments[0].overall, "pass");
+  assert.deepEqual(a.assessments.map((x: { overall: string }) => x.overall), ["fail", "pass"]);
   assert.deepEqual(a.approvals.map((r: { requestedDecision: string; status: string }) => [r.requestedDecision, r.status]), [["approve_requirements", "approved"], ["accept_candidate", "approved"]]);
   assert.deepEqual(a.decisions.map((d: { phase: string }) => d.phase), ["decision", "decision", "confirmation"]);
   assert.ok(a.transitions.some((t: { event: string }) => t.event === "OWNER_ACCEPTED"));

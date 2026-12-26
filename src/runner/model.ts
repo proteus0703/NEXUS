@@ -3,6 +3,8 @@
  * imports them through JSDoc, and what src/runner/service.ts answers with has to fit them.
  * Reasons and subjects can carry words a provider chose: the browser renders every string as text only.
  */
+import type { RunActivity } from "../providers/activity.ts";
+
 export type ProviderRoleName = "architect" | "implementer" | "reviewer";
 /** What made a recorded run, from what is on record of the run and of its connection. Never from what is offered now. */
 export type RunOrigin = "real" | "synthetic" | "unresolved";
@@ -110,6 +112,10 @@ export interface RunDetail {
   effort: RunEffortView | null;
   /** Every file this run asked the owner about: those a retry of the step keeps as they are. */
   unsettled: string[];
+  /** What was kept of the run's tools and of generated files removed after it; null for a run of an earlier version. */
+  activity?: RunActivity | null;
+  /** Whether the run continued its role's provider conversation; null where the program kept none or it is not on record. */
+  continued?: boolean | null;
 }
 
 export interface ProviderProjectModel {

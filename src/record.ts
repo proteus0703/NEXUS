@@ -13,12 +13,19 @@ import { redact } from "./redact.ts";
 /** What a provider's own record holds of one run. */
 export interface RunEvidence { runId: string; tools: Record<string, number>; folderAfter: string | null }
 export interface FileChanges { before: string[]; added: string[]; changed: string[]; removed: string[] }
+/** Where a run's tool record is kept; what a run left once generated files were removed; and the log of what the owner had removed. */
+export const activityKey = (runId: string): string => `run_activity:${runId}`;
+export const rebasedKey = (projectId: string, digest: string): string => `workspace_rebased:${projectId}:${digest}`;
+export const conversationKey = (projectId: string, assignmentId: string, role: string): string => `conversation:${projectId}/${assignmentId}/${role}`;
+/** Whether a run continued its role's conversation or began one. */
+/** The length of the whole task a role's provider last refused as too long. */
+export const refusedKey = (projectId: string, assignmentId: string, role: string): string => `context_refused:${projectId}/${assignmentId}/${role}`;
+export const continuedKey = (runId: string): string => `run_conversation:${runId}`;
+export const leftKey = (projectId: string, assignmentId: string): string => `artifacts_left:${projectId}/${assignmentId}`;
+export const removedKey = (projectId: string, assignmentId: string): string => `artifacts_removed:${projectId}/${assignmentId}`;
 /** Where the Implementer's runs keep what NEXUS saw them change. */
 export const FILES_KEY = (runId: string): string => `run_files:${runId}`;
 
-const MOST = 40;
-const cut = (text: string, at: number): string => (text.length > at ? `${text.slice(0, at - 1)}…` : text);
-const some = (names: readonly string[]): string[] => (names.length > MOST ? [...names.slice(0, MOST), `and ${names.length - MOST} more`] : [...names]);
 const json = <T>(text: string | null | undefined): T | null => (text ? (JSON.parse(text) as T) : null);
 const meta = <T>(db: Db, key: string): T | null => json<T>(getRow<{ value: string }>(db, "SELECT value FROM meta WHERE key=?", key)?.value);
 
@@ -45,10 +52,10 @@ export function assessmentRecord(db: Db, a: Assignment, o: { candidateId: string
   const earlier = (when: string | null) => (revisedAt !== null && when !== null && when < revisedAt ? { beforeLastRevision: true } : {});
   const planned = runs.filter((r) => r.step === "ARCHITECTURE_ASSESSMENT" && r.status === "completed").at(-1);
   const plan = a.plan;
-  const asked = permissions(db, projectId, id).filter((p) => known.has(p.runId)).slice(-MOST);
+  const asked = permissions(db, projectId, id).filter((p) => known.has(p.runId));
   const outside = meta<{ outside: Record<string, unknown> }>(db, `prov_changes:${projectId}/${id}`);
   const count = (f: FileChanges) => ({ added: f.added.length, changed: f.changed.length, removed: f.removed.length });
-  const names = (list: readonly string[]) => some(list.map((f) => redact(f)));
+  const names = (list: readonly string[]) => list.map((f) => redact(f));
   const unlisted = builds.filter((b) => !b.files).map((b) => `run:${b.id}`);
 
   return {
@@ -57,9 +64,9 @@ export function assessmentRecord(db: Db, a: Assignment, o: { candidateId: string
     recorded: {
       ownerDecisions: allRows<{ id: string; requested_decision: string; status: string; resolved_at: string | null }>(db,
         "SELECT id, requested_decision, status, resolved_at FROM approval_requests WHERE project_id=? AND assignment_id=? AND status IN ('approved','rejected') ORDER BY created_at, rowid", projectId, id)
-        .slice(-20).map((r) => ({ ref: r.id, asked: r.requested_decision, verdict: r.status === "approved" ? "approve" : "reject", at: r.resolved_at, ...earlier(r.resolved_at) })),
+        .map((r) => ({ ref: r.id, asked: r.requested_decision, verdict: r.status === "approved" ? "approve" : "reject", at: r.resolved_at, ...earlier(r.resolved_at) })),
       baseline,
-      runs: runs.slice(-MOST).map((r) => {
+      runs: runs.map((r) => {
         const e = provided.get(r.id);
         const files = builds.find((b) => b.id === r.id)?.files;
         return {
@@ -75,7 +82,7 @@ export function assessmentRecord(db: Db, a: Assignment, o: { candidateId: string
       scope: {
         filesOutsidePlanStillChanged: outside ? Object.keys(outside.outside).length : "not recorded",
         securityEvents: allRows<{ type: string; created_at: string }>(db, "SELECT type, created_at FROM security_events WHERE project_id=? AND assignment_id=? ORDER BY seq", projectId, id)
-          .slice(-20).map((x) => ({ type: x.type, at: x.created_at, ...earlier(x.created_at) })),
+          .map((x) => ({ type: x.type, at: x.created_at, ...earlier(x.created_at) })),
         method: "NEXUS compares the project folder's files before and after a provider Implementer's run.",
       },
     },
@@ -83,23 +90,23 @@ export function assessmentRecord(db: Db, a: Assignment, o: { candidateId: string
       plan: plan === null || plan === undefined ? null : {
         ref: planned ? `run:${planned.id}` : "assignment plan",
         // The planner's own account, with what it says it found in the folder before anything was built.
-        summary: cut(redact(plan.summary), 1200),
-        tasks: plan.tasks.map((t) => ({ id: t.id, requirementIds: t.requirementIds, description: cut(redact(t.description), 600) })),
+        summary: redact(plan.summary),
+        tasks: plan.tasks.map((t) => ({ id: t.id, requirementIds: t.requirementIds, description: redact(t.description) })),
         allowedPaths: names(plan.workspace.allowedPaths),
         expectedCommands: [...(plan.capabilities ?? []), ...(plan.verification ?? [])].map((c) => redact(c.command)),
       },
       baselineFiles: first?.files ? names(first.files.before) : [],
-      changedFiles: builds.filter((b) => b.files).slice(-MOST).map((b) => ({ ref: `run:${b.id}`, added: names(b.files!.added), changed: names(b.files!.changed), removed: names(b.files!.removed) })),
+      changedFiles: builds.filter((b) => b.files).map((b) => ({ ref: `run:${b.id}`, added: names(b.files!.added), changed: names(b.files!.changed), removed: names(b.files!.removed) })),
       outsidePlan: outside ? names(Object.keys(outside.outside)) : [],
-      commands: asked.map((p) => ({ ref: `run:${p.runId}`, seq: p.seq, command: cut(redact(p.command), 300) })),
+      commands: asked.map((p) => ({ ref: `run:${p.runId}`, seq: p.seq, command: redact(p.command) })),
       // Of earlier candidates: history, not statements about the present one.
       earlierFindings: allRows<{ run_id: string; candidate_id: string; finding_id: string; severity: string; requirement_ids_json: string; description: string }>(db,
         "SELECT run_id, candidate_id, finding_id, severity, requirement_ids_json, description FROM findings WHERE project_id=? AND assignment_id=? AND candidate_id<>? ORDER BY seq", projectId, id, o.candidateId)
-        .filter((f) => known.has(f.run_id)).slice(-MOST)
-        .map((f) => ({ ref: `run:${f.run_id}`, id: f.finding_id, candidate: f.candidate_id, severity: f.severity, requirementIds: JSON.parse(f.requirement_ids_json) as string[], description: cut(redact(f.description), 300) })),
+        .filter((f) => known.has(f.run_id))
+        .map((f) => ({ ref: `run:${f.run_id}`, id: f.finding_id, candidate: f.candidate_id, severity: f.severity, requirementIds: JSON.parse(f.requirement_ids_json) as string[], description: redact(f.description) })),
     },
     unavailable: [
-      "The commands and file paths a provider's own tools used: only their names and counts are kept.",
+      "The commands and file paths a provider's own tools used, beyond what `activity` holds as the program reported them: NEXUS did not watch them.",
       "What was delegated while earlier runs ran, beyond what each recorded permission request shows.",
       "Network access, installs or changes outside the project folder, repository operations, and changes put back before a run ended.",
       ...(baseline.ref === undefined ? ["The files as they were before the first Implementer run."] : []),

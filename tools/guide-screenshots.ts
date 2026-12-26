@@ -14,7 +14,6 @@ import { join } from "node:path";
 import type { NativeLauncher, NativeProcess } from "../src/adapters/claude-code/native-adapter.ts";
 import { remoteAccess } from "../src/auth/remote.ts";
 import { openOwnerAuth } from "../src/auth/service.ts";
-import { PROGRAM_TURN_LIMIT } from "../src/registry.ts";
 import { PROMPT_TOOL_FULL } from "../src/runner/prompts.ts";
 import { OPERATIONAL_ROOT } from "../src/ui/confine.ts";
 import { createOperationalEnv } from "../src/ui/operational-env.ts";
@@ -58,8 +57,11 @@ function documentFor(t: Task): unknown {
         ...(t.deliveryRequired ? { delivery: { kind: "website", summary: "A single web page that works out a bill with its tip.", reach: "this-computer", entry: "src/index.html",
           prerequisites: ["A current web browser"], install: [], launch: ["Open src/index.html in your browser."], use: ["Type the bill.", "Type the tip as a percentage; the total is shown below."],
           limitations: ["One currency; no rounding to coins."] } } : {}) };
+    case "VERIFICATION_BRIEFING":
+      return { schema: "nexus.review-brief/1", ...ids, candidateId, instructions: "Check each requirement against the page and its script." };
     case "INDEPENDENT_REVIEW":
-      return { schema: "nexus.review-findings/1", ...ids, candidateId, verdict: "pass", findings: [] };
+      return { schema: "nexus.review-findings/1", ...ids, candidateId, verdict: "pass", findings: [],
+        checks: t.requirements.map((r) => ({ requirementId: r.id, result: "met", method: "Read the page and its script", evidence })), notPerformed: [] };
     default:
       return { schema: "nexus.verification-result/1", ...ids, candidateId, overall: "pass", results: t.requirements.map((r) => ({ requirementId: r.id, result: "met", evidence })),
         ...(t.deliveryRequired ? { delivery: { result: "met", evidence } } : {}) };
@@ -72,7 +74,8 @@ const launcher: NativeLauncher = {
   launch(spec): NativeProcess {
     const t = JSON.parse(spec.input) as Task;
     const fail = behaviour.fail && t.role === "implementer";
-    const sid = argument(spec.args, "--session-id")!;
+    // A role keeps one conversation: later steps resume it.
+    const sid = (argument(spec.args, "--session-id") ?? argument(spec.args, "--resume"))!;
     const model = argument(spec.args, "--model")!;
     const asks = argument(spec.args, "--permission-prompt-tool") !== undefined;
     const mode = argument(spec.args, "--permission-mode") === "manual" ? "default" : argument(spec.args, "--permission-mode");
@@ -90,7 +93,7 @@ const launcher: NativeLauncher = {
         yield use("Write", 2);
       }
       const doc = documentFor(t);
-      yield line({ type: "result", subtype: "success", is_error: false, num_turns: Math.min(8, PROGRAM_TURN_LIMIT), result: JSON.stringify(doc), structured_output: doc, total_cost_usd: 0, usage: { input_tokens: 1200, output_tokens: 600 } });
+      yield line({ type: "result", subtype: "success", is_error: false, num_turns: 8, result: JSON.stringify(doc), structured_output: doc, total_cost_usd: 0, usage: { input_tokens: 1200, output_tokens: 600 } });
     }
     return { lines: lines(), exited: Promise.resolve({ code: fail ? 1 : 0, signal: null }), kill: async () => {} };
   },
@@ -136,6 +139,8 @@ async function browser(exe: string): Promise<{ page: Page; close(): Promise<void
 
 mkdirSync(OPERATIONAL_ROOT, { recursive: true });
 const dir = mkdtempSync(join(OPERATIONAL_ROOT, "test-guide-"));
+// The invented projects' own folders: outside NEXUS's records, as a real one has to be, and removed afterwards.
+const projects = mkdtempSync(join(tmpdir(), "nexus-guide-projects-"));
 const auth = openOwnerAuth({ dir });
 // One program NEXUS has no adapter for, as a file in a folder of its own: the scan finds files and starts none of them.
 mkdirSync(join(dir, "programs"));
@@ -154,7 +159,7 @@ const view = await browser(chrome);
 try {
   await script({ wizard: only === "wizard", page: view.page, address: server.openUrl, port: server.port, key: server.token, out, fail: (on) => { behaviour.fail = on; },
     // The pictures show a demonstration folder in place of wherever this was run.
-    paths: [[dir, "C:\\NEXUS-demo\\data"], [process.cwd(), "C:\\NEXUS-demo"]] });
+    projects, paths: [[projects, "C:\\NEXUS-demo\\projects"], [dir, "C:\\NEXUS-demo\\data"], [process.cwd(), "C:\\NEXUS-demo"]] });
 } finally {
   await view.close();
   env.scheduler.close();
@@ -163,4 +168,5 @@ try {
   env.close();
   auth.close();
   rmSync(dir, { recursive: true, force: true });
+  rmSync(projects, { recursive: true, force: true });
 }

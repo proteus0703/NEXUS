@@ -63,8 +63,8 @@ test("each project's row shows its current assignment, stage, agents, decisions,
   assert.ok(chosen.pendingDecision, "the one that needs a decision");
   assert.equal(row.stage.toUpperCase().replaceAll(" ", "_"), chosen.state);
   assert.deepEqual([row.roles, row.agents, row.decisions.length], [[], 0, row.pending]);
-  assert.equal(row.corrections, `${chosen.correctionCycle} of ${chosen.maxCorrectionCycles}`);
-  assert.match(row.runs, /^\d+ of \d+$/);
+  assert.equal(row.corrections, `${chosen.correctionCycle} of 5`, "the default correction limit");
+  assert.match(row.runs, /^\d+$/);
   assert.match(row.budget, /^\d+ of \d+ units \(simulated\)$/);
   assert.ok(row.lastActivityAt > "2026");
   assert.ok(row.actions.halt.shown);

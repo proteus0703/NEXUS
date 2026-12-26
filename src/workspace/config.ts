@@ -344,8 +344,8 @@ export function applyPreset(db: Db, projectId: string, presetId: string): Projec
 
 // ---- limits -----------------------------------------------------------------------------------------------------------
 
-export const DEFAULT_LIMITS: Limits = { maxActiveProjects: 4, maxAgentSlots: 4, providerSlots: 3, maxRunsTotal: 500, budgetUnits: 100 };
-export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = { archived: false, agentSlots: 2, maxRuns: 100, budgetUnits: 25 };
+export const DEFAULT_LIMITS: Limits = { maxActiveProjects: 4, maxAgentSlots: 4, providerSlots: 3, maxRunsTotal: null, budgetUnits: 100 };
+export const DEFAULT_PROJECT_SETTINGS: ProjectSettings = { archived: false, agentSlots: 2, maxRuns: null, budgetUnits: 25 };
 const LEAST: Limits = { maxActiveProjects: 1, maxAgentSlots: 1, providerSlots: 1, maxRunsTotal: 0, budgetUnits: 0 };
 
 function numbers<T extends object>(base: T, patch: unknown, least: Partial<Record<string, number>>): T {
@@ -354,20 +354,32 @@ function numbers<T extends object>(base: T, patch: unknown, least: Partial<Recor
   for (const [k, v] of Object.entries(patch)) {
     const min = Object.hasOwn(least, k) ? least[k] : undefined;
     if (min === undefined) throw invalid(`${k} is not a limit`);
+    // A count of runs can be taken away again.
+    if (v === null && (k === "maxRunsTotal" || k === "maxRuns")) { out.set(k, null); continue; }
     if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > 100_000) throw invalid(`${k} must be a whole number of at least ${min}`);
     out.set(k, v);
   }
   return Object.fromEntries(out) as T; // every key was taken from `base` or checked against `least`, which names only numeric fields of T
 }
 
-export const readLimits = (db: Db): Limits => ({ ...DEFAULT_LIMITS, ...readJson<Partial<Limits>>(db, "ws_limits") });
+/**
+ * What is stored, less a run count nobody chose: before RUN_COUNTS a saved record carried the built-in 100 or 500 beside whatever was
+ * changed. A record written since carries the mark, and every number in it is the owner's.
+ */
+function stored<T>(db: Db, key: string, field: string, old: number): Partial<T> {
+  const { [RUN_COUNTS]: marked, ...kept } = (readJson<Record<string, unknown>>(db, key) ?? {}) as Record<string, unknown>;
+  if (marked !== true && kept[field] === old) delete kept[field];
+  return kept as Partial<T>;
+}
+const RUN_COUNTS = "runCountsChosen";
+export const readLimits = (db: Db): Limits => ({ ...DEFAULT_LIMITS, ...stored<Limits>(db, "ws_limits", "maxRunsTotal", 500) });
 export function saveLimits(db: Db, patch: unknown): Limits {
-  const next = numbers(readLimits(db), patch, { ...LEAST });
-  writeJson(db, "ws_limits", next);
+  const next = numbers<Limits>(readLimits(db), patch, { ...LEAST } as Partial<Record<string, number>>);
+  writeJson(db, "ws_limits", { ...next, [RUN_COUNTS]: true });
   return next;
 }
 const SETTINGS_KEY = (projectId: string) => `ws_settings:${projectId}`;
-export const readProjectSettings = (db: Db, projectId: string): ProjectSettings => ({ ...DEFAULT_PROJECT_SETTINGS, ...readJson<Partial<ProjectSettings>>(db, SETTINGS_KEY(projectId)) });
+export const readProjectSettings = (db: Db, projectId: string): ProjectSettings => ({ ...DEFAULT_PROJECT_SETTINGS, ...stored<ProjectSettings>(db, SETTINGS_KEY(projectId), "maxRuns", 100) });
 export function saveProjectSettings(db: Db, projectId: string, patch: unknown): ProjectSettings {
   if (!isRecord(patch)) throw invalid("limits must be an object");
   const { budgetUsd: money, ...counts } = patch;
@@ -376,9 +388,9 @@ export function saveProjectSettings(db: Db, projectId: string, patch: unknown): 
   if (money !== undefined && money !== null && (typeof money !== "number" || !Number.isFinite(money) || money < 0 || money > 1_000_000)) throw invalid("the money limit must be an amount in US dollars from 0 to 1000000, or empty for none");
   const budgetUsd = money === undefined ? before : money ?? undefined;
   const next: ProjectSettings = { ...numbers<Omit<ProjectSettings, "budgetUsd">>(current, counts, { agentSlots: 1, maxRuns: 0, budgetUnits: 0 }), ...(budgetUsd === undefined ? {} : { budgetUsd }) };
-  writeJson(db, SETTINGS_KEY(projectId), next);
+  writeJson(db, SETTINGS_KEY(projectId), { ...next, [RUN_COUNTS]: true });
   return next;
 }
 export function setArchived(db: Db, projectId: string, archived: boolean): void {
-  writeJson(db, SETTINGS_KEY(projectId), { ...readProjectSettings(db, projectId), archived });
+  writeJson(db, SETTINGS_KEY(projectId), { ...readProjectSettings(db, projectId), archived, [RUN_COUNTS]: true });
 }

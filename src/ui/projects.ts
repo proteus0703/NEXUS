@@ -2,6 +2,7 @@
  * Read-only summaries of projects and configuration for the workspace (NEXUS-04A). Everything comes from the engine's
  * record and the stored workspace configuration; nothing here writes or decides anything.
  */
+import { policySet } from "../policy.ts";
 import type { Assignment } from "../assignments.ts";
 import { blueprintCounts, blueprintProblem, readBlueprint } from "../runner/blueprint.ts";
 import { allRows, type Db } from "../db.ts";
@@ -68,7 +69,7 @@ export function projectStatus(i: StatusInputs): ProjectStatus {
 
 const STEP_ROLE: Record<string, Role> = {
   ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer",
-  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect",
+  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect", CONTINUATION_DECISION: "architect", VERIFICATION_BRIEFING: "architect",
 };
 
 interface RunTime { project_id: string; assignment_id: string; status: string; started_at: string; ended_at: string | null }
@@ -128,7 +129,7 @@ export function projectSummaries(ctx: ProjectContext, now = Date.now()): { proje
       status: projectStatus({ halted: globalHalt !== null || halt !== null, paused: pause !== null, inFlightStates: inFlight.map((a) => a.state), pending, assignments, keptWork: assignments.some((a) => engine.completedWork(p.id, a.id).length > 0) }),
       running: inFlight.length, pending, archived: settings.archived,
       halt, paused: pause ? { at: pause.at, scope: pause.scope } : null,
-      team: teamViews(db, p.id, connections), presetName, timeLimits: timeLimitsView(engine, p.id),
+      team: teamViews(db, p.id, connections), presetName, artifactFolders: engine.artifactFolders(p.id), timeLimits: timeLimitsView(engine, p.id), executionLimits: { limits: { ...engine.executionPolicy(p.id) }, set: { ...policySet(db, p.id) } },
       settings: { agentSlots: settings.agentSlots, maxRuns: settings.maxRuns, budgetUnits: settings.budgetUnits, ...(settings.budgetUsd === undefined ? {} : { budgetUsd: settings.budgetUsd }) },
       runs: used.runsByProject.get(p.id) ?? 0, units: used.unitsByProject.get(p.id) ?? 0,
       note: summaries.find((s) => s.waiting !== null)?.waiting ?? null,

@@ -22,22 +22,28 @@ export type ProviderEvent =
    * What is around the provider rather than a tool it uses (a plugin, another tool server) is `context`, and the permission mode it
    * reports is `permissionMode` (absent: it did not say). A tool and a marker never share a field (NEXUS-14, D13-3).
    */
-  | { type: "started"; model: string; runtime: string; billing: BillingSource; tools: string[]; foreign: string[]; context?: string[]; permissionMode?: string; basis?: StartBasis }
+  | { type: "started"; model: string; runtime: string; billing: BillingSource; tools: string[]; foreign: string[]; context?: string[]; permissionMode?: string; basis?: StartBasis; conversation?: string;
+    /** The program was asked to continue one conversation and reports another: what it still knows of the first cannot be told. */
+    diverted?: boolean }
   /** The model is using a NEXUS tool. The request itself reaches NEXUS through the ToolPort. */
   | { type: "tool-use"; callId: string; tool: string; input: unknown }
   /** Something ran, or could run, that NEXUS does not mediate. */
-  | { type: "foreign-tool"; name: string }
+  | { type: "foreign-tool"; name: string; callId?: string; input?: unknown }
+  /** What the program says came of one of its own tool uses. Its report, not something NEXUS watched. */
+  | { type: "tool-result"; callId: string; ok: boolean; text?: string; exit?: number }
   /** Something of the provider's own configuration happened (a hook ran, a subagent started, a background task began). Not a tool use. */
-  | { type: "context"; kind: "hook" | "subagent" | "background-task" }
+  /** `compaction`: the program summarised its own conversation, so what it was told earlier may no longer be in it word for word. */
+  | { type: "context"; kind: "hook" | "subagent" | "background-task" | "compaction" }
   | { type: "model"; model: string }
   | { type: "billing"; billing: BillingSource }
   /** What the provider says it used since its last report. Its own figures: not a bill, and not checked by NEXUS. */
   | { type: "usage"; inputTokens: number; outputTokens: number; costUsdEstimate: number | null; cachedInputTokens?: number }
   | { type: "completed"; output: unknown; turns: number; denied?: Array<{ tool: string; input: Record<string, unknown> }> }
   /** `blocked`: nothing is wrong with the run, but it needs an owner decision (a usage limit, for example). */
-  | { type: "failed"; blocked: boolean; reason: string }
+  /** `limit`: the run ended at this limit of the program's run; `turns`: what it says it had taken by then. */
+  | { type: "failed"; blocked: boolean; reason: string; limit?: "turns" | "budget" | "usage" | "context"; turns?: number }
   /** The provider's output could not be understood. */
-  | { type: "invalid"; reason: string };
+  | { type: "invalid"; reason: string; limit?: "size" };
 
 export interface ToolDefinition { name: ToolName; description: string; inputSchema: Record<string, unknown> }
 export interface ToolReply { ok: boolean; content: string }
@@ -54,6 +60,10 @@ export interface ProviderRequest {
   signal: AbortSignal;
   /** How much longer the owner's approval holds. Nothing the adapter opens for the run may outlive it. */
   authorisedMs?: number;
+  /** The provider's own conversation of this role on this assignment, to be continued where the program can. */
+  resume?: string;
+  /** What to send in place of the prompt where that conversation is continued: what it has not been told yet. */
+  followUp?: string;
 }
 /** A run's reports added up. The cost is null unless every report gave one. */
 /** `cachedInputTokens`: the part of `inputTokens` the provider read again from its cache; absent where it did not say. */

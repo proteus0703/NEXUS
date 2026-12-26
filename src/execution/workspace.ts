@@ -40,16 +40,26 @@ const entryOf = (path: string, name: string, rel: string, depth: number, stat: S
  */
 export const NOT_LOOKED_INTO: readonly string[] = [".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__"];
 const passedOver = new Set(NOT_LOOKED_INTO);
-const selectedRoots = new Set<string>();
+/**
+ * Each selected root, with the names passed over at its top: the folders NEXUS made there (execution/owned.ts), which hold its and the runs'
+ * working files and the delivery, not the application's source. No name is passed over for being that name, and deeper down never. Passing
+ * over gives nobody a permission: what may write there is what could before.
+ */
+const selectedRoots = new Map<string, ReadonlySet<string>>();
+const fold = (name: string): string => (process.platform === "win32" ? name.toLowerCase() : name);
 const rootKey = (root: string): string => { const full = resolve(root); return process.platform === "win32" ? full.toLowerCase() : full; };
 /** From now on walks that start at `root` pass over the names above. The execution host says which folders these are. */
-export function markSelected(root: string): void { selectedRoots.add(rootKey(root)); }
+export function markSelected(root: string, owned: readonly string[] = []): void { selectedRoots.set(rootKey(root), new Set(owned.map(fold))); }
+const reservedAt = (root: string): ReadonlySet<string> | null => selectedRoots.get(rootKey(root)) ?? null;
 export function unmarkSelected(root: string): void { selectedRoots.delete(rootKey(root)); }
 export const isSelectedRoot = (root: string): boolean => selectedRoots.has(rootKey(root));
 /** Whether an entry called `name` is passed over in a walk from a selected folder. */
 export const isPassedOver = (name: string): boolean => passedOver.has(process.platform === "win32" ? name.toLowerCase() : name);
-/** Whether the path `rel` (with / or \\) lies in, or is, an entry that is passed over. */
-export const inPassedOver = (rel: string): boolean => rel.split(/[\\/]/).some((part) => isPassedOver(part));
+/** Whether the path `rel` (with / or \\) lies in, or is, an entry that is passed over; with `root`, its reserved top-level names too. */
+export const inPassedOver = (rel: string, root?: string): boolean => {
+  const parts = rel.split(/[\\/]/);
+  return parts.some((part) => isPassedOver(part)) || (root !== undefined && reservedAt(root)?.has(fold(parts[0]!)) === true);
+};
 /**
  * Whether writing or deleting `rel` under `root` would be in a directory that is passed over. Only directories are: a part of the path
  * that has more after it is, or will be made, a directory; the last part counts only when a directory of that name is there. An ordinary
@@ -57,16 +67,16 @@ export const inPassedOver = (rel: string): boolean => rel.split(/[\\/]/).some((p
  */
 export function inPassedOverDirectory(root: string, rel: string): boolean {
   const parts = rel.split(/[\\/]/).filter((part) => part !== "");
-  return parts.some((part, i) => isPassedOver(part) && (i + 1 < parts.length || (lstatSync(join(root, ...parts.slice(0, i + 1)), { throwIfNoEntry: false })?.isDirectory() ?? false)));
+  return parts.some((part, i) => (isPassedOver(part) || (i === 0 && reservedAt(root)?.has(fold(part)) === true)) && (i + 1 < parts.length || (lstatSync(join(root, ...parts.slice(0, i + 1)), { throwIfNoEntry: false })?.isDirectory() ?? false)));
 }
 
 /** Depth-first in name order. Directories deeper than `maxDepth` are reported but not entered. */
-function* walk(root: string, maxDepth = 64, prefix = "", depth = 1, selected = isSelectedRoot(root)): Generator<Entry> {
+function* walk(root: string, maxDepth = 64, prefix = "", depth = 1, selected = reservedAt(root)): Generator<Entry> {
   for (const name of readdirSync(root).sort()) {
     const path = join(root, name);
     const entry = entryOf(path, name, prefix + name, depth, lstatSync(path));
     // Only a real directory of one of the names is passed over. A file or a link called the same is looked at like everything else.
-    if (selected && entry.kind === "dir" && isPassedOver(name)) continue;
+    if (selected && entry.kind === "dir" && (isPassedOver(name) || (depth === 1 && selected.has(fold(name))))) continue;
     yield entry;
     if (entry.kind === "dir" && depth <= maxDepth) yield* walk(path, maxDepth, `${entry.rel}/`, depth + 1, selected);
   }
@@ -84,7 +94,7 @@ async function all<T>(work: Array<Promise<T>>): Promise<T[]> {
 }
 
 /** As `walk`, in the same order. */
-async function* walkAsync(root: string, signal?: AbortSignal, maxDepth = 64, prefix = "", depth = 1, selected = isSelectedRoot(root)): AsyncGenerator<Entry> {
+async function* walkAsync(root: string, signal?: AbortSignal, maxDepth = 64, prefix = "", depth = 1, selected = reservedAt(root)): AsyncGenerator<Entry> {
   const names = (await promises.readdir(root)).sort();
   for (let i = 0; i < names.length; i += FILES_AT_ONCE) {
     signal?.throwIfAborted();
@@ -93,7 +103,7 @@ async function* walkAsync(root: string, signal?: AbortSignal, maxDepth = 64, pre
     for (const [k, path] of paths.entries()) {
       const name = names[i + k]!;
       const entry = entryOf(path, name, prefix + name, depth, stats[k]!);
-      if (selected && entry.kind === "dir" && isPassedOver(name)) continue;
+      if (selected && entry.kind === "dir" && (isPassedOver(name) || (depth === 1 && selected.has(fold(name))))) continue;
       yield entry;
       if (entry.kind === "dir" && depth <= maxDepth) yield* walkAsync(path, signal, maxDepth, `${entry.rel}/`, depth + 1, selected);
     }
@@ -142,7 +152,8 @@ function* hiding(root: string): Looking<string[]> {
       batch.forEach(({ path, rel }, k) => {
         const stat = stats[k];
         if (stat instanceof Error) unseen(stat, rel);
-        else if (stat?.isDirectory()) pending.push({ path, rel, depth: depth + 1 });
+        // The project's own storage can hold any number of temporary files: it is not the work, and is not looked through.
+        else if (stat?.isDirectory() && !(depth === 0 && reservedAt(root)?.has(fold(rel)) === true)) pending.push({ path, rel, depth: depth + 1 });
       });
     }
   }

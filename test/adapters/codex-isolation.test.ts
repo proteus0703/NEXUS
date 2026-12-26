@@ -68,7 +68,7 @@ test("web search is switched off unless the connection approves it", () => {
 test("sign-in is left where it is, and an MCP call that happens all the same is still reported", async () => {
   const r = await launched("architect", ["ReadOnlyCommand"], [j({ type: "item.started", item: { id: "i", type: "mcp_tool_call" } })]);
   assert.deepEqual(Object.keys(r.spec.env).sort(), ["PATH", "USERPROFILE"], "the program finds its own sign-in; no key and no other home is given");
-  assert.deepEqual(r.events.filter((e) => e.type === "foreign-tool"), [{ type: "foreign-tool", name: "Mcp" }]);
+  assert.deepEqual(r.events.filter((e) => e.type === "foreign-tool"), [{ type: "foreign-tool", name: "Mcp", callId: "i", input: {} }]);
   assert.equal(codexItemTool("mcp_tool_call", "read-only"), "Mcp");
 });
 

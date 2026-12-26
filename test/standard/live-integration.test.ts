@@ -350,10 +350,8 @@ test("Q0 prints what would be started, compares every flag with the installed he
   assert.deepEqual(r.rules.denied, []);
   assert.deepEqual(r.environment.passedNames, ["PATH"]);
   assert.ok(r.environment.removedNames.includes("ANTHROPIC_API_KEY") && r.environment.removedNames.includes("CLAUDE_CONFIG_DIR"));
-  const turns = r.flags.find((f) => f.flag === "--max-turns")!;
-  assert.equal(turns.inHelp, false);
-  assert.match(turns.note, /documented/);
-  assert.ok(r.flags.filter((f) => f.flag !== "--max-turns").every((f) => f.inHelp === true));
+  assert.equal(r.flags.some((f) => f.flag === "--max-turns"), false, "no turn limit is set, so none is given");
+  assert.ok(r.flags.every((f) => f.inHelp === true));
   const text = renderQ0(r);
   assert.match(text, /nothing is started/);
   assert.doesNotMatch(text, /sk-|secret/);

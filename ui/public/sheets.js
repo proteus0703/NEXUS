@@ -58,6 +58,11 @@ const footer = (...nodes) => el("div", { class: "actions dialog-footer" }, ...no
 
 /** A number typed into the draft, or what it was before. @param {unknown} v @param {number} fallback */
 const whole = (v, fallback) => (String(v).trim() !== "" && Number.isInteger(Number(v)) ? Number(v) : fallback);
+/**
+ * A count of runs: emptied means none.
+ * @param {unknown} v @param {number | null} fallback
+ */
+const runCount = (v, fallback) => (String(v ?? "").trim() === "" ? null : Number.isInteger(Number(v)) ? Number(v) : fallback);
 
 // ---- decisions -----------------------------------------------------------------------------------------------------------
 
@@ -145,24 +150,63 @@ export function presetSheet(ui) {
 
 // ---- projects and limits -----------------------------------------------------------------------------------------------
 
+/** How long the destination box has been left alone before the drive is asked. */
+const FREE_SPACE_WAIT_MS = 300;
+
 /** @param {Ui} ui @param {((path: string) => Promise<unknown>) | undefined} [get] reads the provider record, to check the default team @returns {Sheet} */
 export function newProjectSheet(ui, get = ui.providerRecord) {
   const { config, draft } = ui;
+  // In the application a project always has a destination of the owner's choosing: the start of a new one is a new folder somewhere.
+  if (isProduct() && ui.execution?.enabled && !draft.workspace) { draft.workspace = "path"; draft.createFolder = draft.mode !== "existing"; }
   // A workspace is offered only while local execution is on.
   const workspace = ui.execution?.enabled ? String(draft.workspace ?? "") : "";
   const testApp = workspace !== "" && draft.testApp === true;
-  const ownPath = workspace === "path" ? String(draft.path ?? "").trim() : "";
   const makes = workspace === "path" && draft.createFolder === true;
   const blueprint = ui.execution?.enabled ? String(draft.blueprint ?? "").trim() : "";
   const onDisk = workspace === "" ? "Nothing is created on disk."
     : workspace === "new" ? "Its workspace folder is created on this computer, inside NEXUS's execution folder."
       : workspace === "path" ? (makes ? "One new, empty folder is made for it where you say." : "It works in your existing folder, where it is.")
         : "It works in an existing folder on this computer.";
-  // What is about to be used, said in full before anything is created.
-  const chosen = [
-    workspace === "path" ? ["Project folder", el("span", { class: "mono path", text: ownPath ? `${ownPath}${makes ? " (new, made by NEXUS)" : " (existing, used where it is)"}` : "Not given yet" })] : null,
-    blueprint ? ["Blueprint folder", el("span", { class: "mono path", text: `${blueprint} (read only)` })] : null,
-  ].filter((row) => row !== null);
+  // What is about to be used, said in full before anything is created. It follows the destination as it is typed: it is drawn
+  // again by itself, never the whole sheet, which would replace the box and lose the owner's place in it.
+  const destination = () => (workspace === "path" ? String(draft.path ?? "").trim() : "");
+  const summary = el("div", { class: "sheet-group" });
+  /** @type {HTMLButtonElement} */
+  let createButton;
+  // The answer is drawn by whichever drawing of the sheet is current when it comes.
+  const ask = () => {
+    const path = destination();
+    if (!path || draft.freeFor === path) return;
+    draft.freeFor = path;
+    draft.free = undefined;
+    draft.folderProblem = undefined;
+    void ui.post("/api/host-folders", { path }).then((r) => {
+      if (draft.freeFor !== path) return;
+      draft.free = r?.freeBytes;
+      draft.folderProblem = /** @type {{ problem?: string | null } | undefined} */ (r?.listing)?.problem;
+      /** @type {(() => void) | undefined} */ (draft.paint)?.();
+    });
+  };
+  const paint = () => {
+    const path = destination();
+    const known = path !== "" && draft.freeFor === path;
+    const rows = [
+      known && draft.free !== undefined ? ["Free space there", el("span", { text: draft.free === null ? "Not available: check that the drive is connected" : sizeText(Number(draft.free)) })] : null,
+      // A folder that is to exist already is said not to; one that is to be made is not there yet by design.
+      known && !makes && draft.folderProblem ? ["Folder", el("span", { class: "warn", text: String(draft.folderProblem) })] : null,
+      workspace === "path" ? ["Project folder", el("span", { class: "mono path", text: path ? `${path}${makes ? " (new, made by NEXUS)" : " (existing, used where it is)"}` : "Not given yet" })] : null,
+      blueprint ? ["Blueprint folder", el("span", { class: "mono path", text: `${blueprint} (read only)` })] : null,
+    ].filter((row) => row !== null);
+    const shown = rows.length > 0;
+    summary.hidden = !shown;
+    summary.replaceChildren(...(shown ? [el("h3", { text: "What will be used" }), kv(/** @type {Array<[string, Node]>} */ (rows))] : []));
+    createButton.disabled = (workspace === "path" && path === "") || (useTeam && workspace !== "" && data === null);
+  };
+  const retype = () => {
+    clearTimeout(/** @type {number | undefined} */ (draft.freeWait));
+    draft.freeWait = setTimeout(() => { draft.freeWait = undefined; ask(); }, FREE_SPACE_WAIT_MS);
+    paint();
+  };
   // The default team of the setup wizard: offered for a project with a workspace, and set through the same request as by hand.
   const saved = ui.overview.providerSetup?.operational ? /** @type {Array<[Role, string]>} */ (ROLES.flatMap((role) => { const id = ui.preferences?.defaultTeam?.[role]; return id ? [[role, id]] : []; })) : [];
   const useTeam = draft.useTeam !== false;
@@ -177,13 +221,15 @@ export function newProjectSheet(ui, get = ui.providerRecord) {
   const toggle = button("Use my default team", () => { draft.useTeam = !useTeam; ui.redraw(); }, "quiet-button");
   toggle.setAttribute("aria-pressed", String(useTeam));
   const create = async () => {
-    const made = await ui.post("/api/project-create", { name: draft.name ?? "", requirements: draft.requirements ?? "", presetId: draft.presetId ?? "", ...(workspace ? { workspace, testApp } : {}), ...(workspace === "path" ? { path: ownPath, ...(makes ? { createFolder: true } : {}) } : {}), ...(blueprint ? { blueprint } : {}) }, "Project created.");
+    const made = await ui.post("/api/project-create", { name: draft.name ?? "", requirements: draft.requirements ?? "", presetId: draft.presetId ?? "", ...(workspace ? { workspace, testApp } : {}), ...(workspace === "path" ? { path: destination(), ...(makes ? { createFolder: true } : {}) } : {}), ...(blueprint ? { blueprint } : {}) }, "Project created.");
     if (!made) return;
     const projectId = String(made.projectId);
     if (workspace && useTeam) for (const [role, connectionId] of team) await ui.post("/api/provider-role", { projectId, role, connectionId });
     ui.selectProject(projectId);
   };
-  return {
+  draft.paint = paint;
+  if (!draft.freeWait) ask(); // a path that came from Browse, or from before: nothing is being typed
+  const sheet = {
     title: "New project",
     body: [
       note(`A ${ui.operational ? "new" : "synthetic"} project: it gets its own requirements, team, history and approvals. ${onDisk}`),
@@ -201,14 +247,16 @@ export function newProjectSheet(ui, get = ui.providerRecord) {
         data === null ? note("Checking your default team...") : null,
         data === false && get ? note("The provider record could not be read, so your default team was not checked.") : null,
         ...standings.filter((s) => s.state !== "ready").map((s) => el("p", { class: "warn", text: s.state === "removed" ? `${ROLE[s.role]}: its saved connection has been removed. It is not set on the project.` : `${ROLE[s.role]}: ${s.text}` }))] : []).filter((n) => n !== null),
-      ...newWorkspaceFields(ui),
-      ...(chosen.length ? [el("h3", { text: "What will be used" }), kv(/** @type {Array<[string, Node]>} */ (chosen))] : []),
+      ...newWorkspaceFields(ui, retype),
+      summary,
       ...(ui.refusal ? [el("p", { class: "warn", text: ui.refusal })] : []),
       footer(
-        button("Create project", () => void create(), "primary", (workspace === "path" && ownPath === "") || (useTeam && workspace !== "" && data === null)),
+        createButton = /** @type {HTMLButtonElement} */ (button("Create project", () => void create(), "primary")),
         button("Cancel", () => ui.close())),
     ],
   };
+  paint();
+  return sheet;
 }
 
 // ---- assignments --------------------------------------------------------------------------------------------------------
@@ -293,15 +341,18 @@ export function projectSheet(ui) {
       ...workspaceSettings(ui, p.id),
       ...blueprintSettings(ui, p),
       ...stepTimeSettings(ui, p),
+      ...executionSettings(ui, p),
+      ...artifactSettings(ui, p),
+      ...storageSettings(ui, p),
       ...effortSection(ui, p),
       el("h3", { text: "Limits" }),
       input(draft, "agentSlots", "Agents working at once", { number: true }),
-      input(draft, "maxRuns", "Runs allowed", { number: true }),
+      input(draft, "maxRuns", "Runs allowed (empty: no limit)", { number: true }),
       input(draft, "budgetUnits", isProduct() ? "Budget of run units" : "Budget units", { number: true }),
       note(isProduct() ? `Used so far: ${p.runs} runs, ${p.units} units. Units are NEXUS's own count of runs, not money: the money limit is below.` : `Used so far: ${p.runs} runs, ${p.units} units. Units are a stand-in, not money.`),
       input(draft, "budgetUsd", "Money limit for provider runs, USD (empty: none)"),
       note("Held against what providers report as their estimate, over all of this project's provider runs. It is not a ceiling at the provider."),
-      actions(button("Save limits", () => { void ui.post("/api/project-settings", { projectId: p.id, agentSlots: whole(draft.agentSlots, p.settings.agentSlots), maxRuns: whole(draft.maxRuns, p.settings.maxRuns), budgetUnits: whole(draft.budgetUnits, p.settings.budgetUnits), ...moneyPatch(draft.budgetUsd, p.settings.budgetUsd) }, "Project limits saved."); }, "primary")),
+      actions(button("Save limits", () => { void ui.post("/api/project-settings", { projectId: p.id, agentSlots: whole(draft.agentSlots, p.settings.agentSlots), maxRuns: runCount(draft.maxRuns, p.settings.maxRuns), budgetUnits: whole(draft.budgetUnits, p.settings.budgetUnits), ...moneyPatch(draft.budgetUsd, p.settings.budgetUsd) }, "Project limits saved."); }, "primary")),
       el("h3", { text: "Archive" }),
       note("Archiving hides the project and stops new work. Nothing is deleted."),
       actions(button(p.archived ? "Restore project" : "Archive project", () => { void ui.post("/api/project-archive", { projectId: p.id, archived: !p.archived }, p.archived ? "Project restored." : "Project archived."); })),
@@ -346,11 +397,109 @@ function effortSection(ui, p) {
   ];
 }
 
+/** @type {Array<[string, string]>} */
+const EXECUTION = [["maxTurnsPerRun", "Turns in one provider run (Claude Code and Ollama; Codex takes no turn limit)"], ["maxAgentRuns", "Agent runs for one assignment"], ["maxStepAttempts", "Attempts at one step"], ["maxCorrectionCycles", "Correction cycles (5 unless you choose otherwise)"]];
+/** What is typed: a number, "none" for no limit, or nothing for the project's own. Anything else goes as typed, for the server to refuse. @param {string} typed */
+const limitValue = (typed) => (typed === "" ? "default" : typed.toLowerCase() === "none" ? null : Number.isFinite(Number(typed)) ? Number(typed) : typed);
+
+/** How far an assignment is carried before the owner is asked. @param {Ui} ui @param {import("../../src/ui/model.js").ProjectSummary} p @returns {Node[]} */
+function executionSettings(ui, p) {
+  const { draft } = ui;
+  const { limits, set } = p.executionLimits;
+  const typed = (/** @type {number | null | undefined} */ v) => (v === undefined ? "" : v === null ? "none" : String(v));
+  for (const [key] of EXECUTION) draft[key] ??= typed(set[key]);
+  const save = () => {
+    /** @type {Record<string, unknown>} */
+    const change = {};
+    for (const [key] of EXECUTION) {
+      const value = String(draft[key] ?? "").trim();
+      if (value !== typed(set[key])) change[key] = limitValue(value);
+    }
+    if (Object.keys(change).length > 0) void ui.post("/api/execution-policy", { projectId: p.id, ...change }, "Execution limits saved.");
+  };
+  return [
+    el("h3", { text: "Advanced: execution limits" }),
+    note("Provider defaults are recommended and need no setting: each provider's program then manages its own runs. Correction cycles are NEXUS's own and stop at 5 for you to decide; type another number, or none. Reaching one never ends an assignment: a run stopped at its turn limit is continued while it makes progress, and at the others the work waits for you. Type a number, none for no limit, or leave a box empty to keep the project's own."),
+    note("Not changed here: a provider's own limits and subscription allowances, money limits, consent, and the safeguards on a run's output and on the computer."),
+    el("dl", { class: "facts" }, ...EXECUTION.flatMap(([key, label]) => [el("dt", { text: label }), el("dd", { text: limits[key] === null ? (key === "maxCorrectionCycles" ? "No limit, as you chose" : "Provider default (no NEXUS limit)") : `${limits[key]}, a limit set in NEXUS` })])),
+    ...EXECUTION.map(([key, label]) => input(draft, key, label)),
+    actions(button("Save execution limits", save), button("Use provider defaults", () => {
+      // Correction cycles go back to NEXUS's own default: none at all is only ever chosen by name.
+      for (const [key] of EXECUTION) draft[key] = key === "maxCorrectionCycles" ? "" : "none";
+      void ui.post("/api/execution-policy", { projectId: p.id, ...Object.fromEntries(EXECUTION.map(([key]) => [key, key === "maxCorrectionCycles" ? "default" : null])) }, "Provider defaults restored.");
+    })),
+  ];
+}
+
 const MINUTE = 60_000;
 /** @type {Array<["project" | Role, string, string]>} */
 const TIMED = [["project", "timeProject", "Every role, in minutes"], ["architect", "timeArchitect", "Architect only, in minutes"], ["implementer", "timeImplementer", "Implementer only, in minutes"], ["reviewer", "timeReviewer", "Reviewer only, in minutes"]];
 /** A typed number of minutes in milliseconds; anything else goes as typed, for the server to refuse. @param {string} typed */
 const milliseconds = (typed) => (Number.isFinite(Number(typed)) ? Math.round(Number(typed) * MINUTE) : typed);
+
+/** Where generated files may be removed (runner/artifacts.ts). @param {Ui} ui @param {import("../../src/ui/model.js").ProjectSummary} p @returns {Node[]} */
+function artifactSettings(ui, p) {
+  const { draft } = ui;
+  draft.artifactFolders ??= (p.artifactFolders ?? []).join(", ");
+  const save = () => void ui.post("/api/artifact-folders", { projectId: p.id, folders: String(draft.artifactFolders ?? "").split(",").map((f) => f.trim()).filter(Boolean) }, "Folders saved.");
+  return [
+    el("h3", { text: "Generated files" }),
+    note("Tests and builds can leave files in the project folder. In the folders named here (for example coverage, or var/jobhost), NEXUS deletes the files a run's commands made outside the plan. None by default."),
+    input(draft, "artifactFolders", "Folders, separated by commas"),
+    actions(button("Save folders", save)),
+  ];
+}
+
+/** @param {number} bytes */
+export function sizeText(bytes) {
+  const units = ["bytes", "KiB", "MiB", "GiB", "TiB"];
+  const at = bytes < 1024 ? 0 : Math.min(units.length - 1, Math.floor(Math.log2(bytes) / 10));
+  return at === 0 ? `${bytes} bytes` : `${(bytes / 1024 ** at).toFixed(1)} ${units[at]}`;
+}
+
+/** A measured size, said as what it is. @param {{ bytes: number | null, basis: string, note?: string }} size */
+const measuredText = (size) => size.bytes === null ? `Unavailable${size.note ? `: ${size.note}` : ""}` : `${sizeText(size.bytes)}${size.basis === "estimate" ? " (estimate)" : ""}`;
+
+/**
+ * What a project in a folder of the owner's takes up, its delivery folder, and Purge development files. Measured only when asked for.
+ * @param {Ui} ui @param {import("../../src/ui/model.js").ProjectSummary} p @returns {Node[]}
+ */
+function storageSettings(ui, p) {
+  const { draft } = ui;
+  const shown = /** @type {import("../../src/runner/storage-model.js").ProjectStorage | undefined} */ (draft.storage);
+  const load = () => void ui.post("/api/project-storage", { projectId: p.id }).then((r) => { if (r) { draft.storage = r; ui.redraw(); } });
+  const head = [el("h3", { text: "Storage" }), actions(button(shown ? "Measure again" : "Show storage", load))];
+  if (!shown) return head;
+  const s = shown.storage;
+  if (!s) return [...head, note("This project has no folder of your own, so its storage is not measured separately.")];
+  const d = shown.delivered;
+  const plan = shown.purge;
+  const purged = /** @type {import("../../src/runner/storage-model.js").Purged | undefined} */ (draft.purged);
+  const free = plan ? plan.files.reduce((sum, f) => sum + f.bytes, 0) : 0;
+  const build = d?.assignmentId ?? shown.accepted;
+  return [
+    ...head,
+    kv(/** @type {Array<[string, Node]>} */ ([
+      ["Project folder", el("span", { class: "mono path", text: s.folder })],
+      ["Free on its drive", el("span", { text: s.freeBytes === null ? "Unavailable" : sizeText(s.freeBytes) })],
+      ...[["Project folder in all", s.total], ["Completed deliverable", s.completed], ["Temporary files and caches", s.temporary], ["Run folders", s.runFolders], ["Engineering history kept by NEXUS", s.history], ["Safely reclaimable", s.reclaimable], ...s.providers.map((x) => [x.provider, x]), ...(shown.allProjects ? [[`All ${shown.projects.length} projects with folders`, shown.allProjects]] : [])]
+        .map(([label, size]) => [label, el("span", { text: measuredText(/** @type {import("../../src/runner/storage-model.js").Size} */ (size)) })]),
+    ])),
+    d === null ? note(shown.accepted ? "No delivery folder has been built yet." : "The delivery folder is built when an assignment is accepted.")
+      : d.state === "complete" ? note(`Delivered to ${d.folder}.${d.extras.length ? ` Files there that NEXUS did not put there: ${d.extras.join(", ")}.` : ""}`)
+        : el("p", { class: "warn", text: `The delivery folder ${d.folder} is not complete: ${d.problem ?? "building it was interrupted"}.` }),
+    ...(d?.state === "complete" ? (d.notes ?? []).map((text) => note(text)) : []),
+    ...(build ? [actions(button("Build the delivery folder", () => { void ui.post("/api/project-deliver", { projectId: p.id, assignmentId: build }).then((r) => { if (r) load(); }); }))] : []),
+    ...(purged ? [purged.kept.length
+      ? el("p", { class: "warn", text: `Purge was not complete. ${sizeText(purged.reclaimed)} recovered. Still there: ${purged.kept.map((k) => `${k.path} (${sizeText(k.bytes)}, ${k.why})`).join(", ")}.` })
+      : note(`Purged ${purged.removed.map((r) => r.path).join(", ")}: ${sizeText(purged.reclaimed)} recovered.`)] : []),
+    ...(plan && plan.files.length ? [
+      note(`Purging removes ${plan.files.map((f) => `${f.path} (${sizeText(f.bytes)})`).join(", ")}, about ${sizeText(free)}. It keeps ${plan.keeps.join(", ")}.`),
+      // The server asks for the password and lists exactly this before anything is deleted. What it then says is what is shown.
+      actions(button("Purge development files", () => { void ui.post("/api/project-purge", { projectId: p.id, files: plan.files }).then((r) => { if (r) { draft.purged = r; load(); } }); })),
+    ] : [note("Development files can be purged once every assignment of the project is accepted or rejected.")]),
+  ];
+}
 
 /** How long one step may run in this project (D11). @param {Ui} ui @param {import("../../src/ui/model.js").ProjectSummary} p @returns {Node[]} */
 function stepTimeSettings(ui, p) {
@@ -372,7 +521,7 @@ function stepTimeSettings(ui, p) {
   return [
     el("h3", { text: "Time limit for one step" }),
     note(`A step that runs longer is stopped. No limit can pass ${t.maxText} (set under Limits). A change applies to runs that start afterwards.`),
-    el("dl", { class: "facts" }, ...ROLES.flatMap((r) => [el("dt", { text: ROLE[r] }), el("dd", { text: `${t.roles[r].text}, ${from[t.roles[r].setBy]}` })])),
+    el("dl", { class: "facts" }, ...ROLES.flatMap((r) => [el("dt", { text: ROLE[r] }), el("dd", { text: `${t.roles[r].text}, ${t.roles[r].setBy === "installation" && t.roles[r].requestedMs === t.roles[r].ms ? "no time set, so the installation's longest" : from[t.roles[r].setBy]}` })])),
     ...TIMED.map(([, key, label]) => input(draft, key, label, { number: true })),
     note("Leave a box empty to set nothing of its own."),
     actions(button("Save time limits", save)),
@@ -416,12 +565,12 @@ export function limitsSheet(ui) {
       input(draft, "maxActiveProjects", "Projects working at once", { number: true }),
       input(draft, "maxAgentSlots", "Agents working at once", { number: true }),
       input(draft, "providerSlots", "Agents at once on one provider", { number: true }),
-      input(draft, "maxRunsTotal", "Runs allowed in total", { number: true }),
+      input(draft, "maxRunsTotal", "Runs allowed in total (empty: no limit)", { number: true }),
       input(draft, "budgetUnits", isProduct() ? "Budget of run units (NEXUS's own count, not money)" : "Budget units (simulated)", { number: true }),
       actions(
         button("Save limits", () => { void ui.post("/api/limits", {
           maxActiveProjects: whole(draft.maxActiveProjects, l.maxActiveProjects), maxAgentSlots: whole(draft.maxAgentSlots, l.maxAgentSlots),
-          providerSlots: whole(draft.providerSlots, l.providerSlots), maxRunsTotal: whole(draft.maxRunsTotal, l.maxRunsTotal), budgetUnits: whole(draft.budgetUnits, l.budgetUnits),
+          providerSlots: whole(draft.providerSlots, l.providerSlots), maxRunsTotal: runCount(draft.maxRunsTotal, l.maxRunsTotal), budgetUnits: whole(draft.budgetUnits, l.budgetUnits),
         }, "Limits saved."); }, "primary"),
         button("Close", () => ui.close())),
       ...maxStepSetting(ui),

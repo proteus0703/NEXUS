@@ -25,13 +25,13 @@ export function inside(dir: string, path: string): boolean {
 export interface Places { root: string; profile: string; home: string; evidence: string }
 
 /** Checks the directories of a launch. Nothing is created or changed when one is refused. */
-export function checkPlaces(executionRoot: string, profileDir: string, evidenceDir: string): Places {
+export function checkPlaces(executionRoot: string, profileDir: string, evidenceDir: string, profileRoot = executionRoot): Places {
   const refuse = (why: string): never => { throw new NexusError("BROWSER_FAILED", why); };
   if (!existsSync(executionRoot)) refuse("the execution root does not exist");
   const root = real(executionRoot);
   const profile = real(profileDir);
   const evidence = real(evidenceDir);
-  if (!inside(root, profile)) refuse("the browser profile must be a directory inside the execution root");
+  if (!existsSync(profileRoot) || !inside(real(profileRoot), profile)) refuse("the browser profile must be a directory inside the execution root, or the project's storage folder");
   if (!inside(root, evidence)) refuse("the evidence directory must be inside the execution root");
   if (evidence === profile || inside(profile, evidence) || inside(evidence, profile)) refuse("the evidence directory and the browser profile must be separate");
   if (existsSync(profile) && readdirSync(profile).length > 0) refuse("the browser profile directory is not empty; every launch needs a new one");

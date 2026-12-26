@@ -76,8 +76,8 @@ export function admit(db: Db, request: RunRequest): Admission {
   const limits = readLimits(db);
   const u = usage(db);
   const cost = UNITS[billingOf(listConnections(db), config)];
-  if (u.runsTotal >= limits.maxRunsTotal) return inLimits("the workspace run limit is reached");
-  if ((u.runsByProject.get(request.projectId) ?? 0) >= settings.maxRuns) return inProject("the project run limit is reached");
+  if (limits.maxRunsTotal !== null && u.runsTotal >= limits.maxRunsTotal) return inLimits("the workspace run limit is reached");
+  if ((u.runsByProject.get(request.projectId) ?? 0) >= (settings.maxRuns ?? Infinity)) return inProject("the project run limit is reached");
   if (u.unitsTotal + cost > limits.budgetUnits) return inLimits("the workspace budget of run units is used up (Limits)");
   if ((u.unitsByProject.get(request.projectId) ?? 0) + cost > settings.budgetUnits) return inProject("the project budget of run units is used up (project settings)");
   // Nothing that could cost something starts on a team's choice the owner has not made (D9): not one that was there

@@ -138,8 +138,8 @@ test("a step's time limit changes only after the password, and the words say fro
   const projectId = (await r.post("project-create", { name: "Limits" })).body.result.projectId;
   const body = { projectId, implementer: 3_600_000 };
   const asked = await r.confirmed("time-limits", body);
-  assert.match(asked.summary.join("\n"), /implementer: 10 min -> 1 h/);
-  assert.equal(r.env.engine.timeLimits(projectId).roles.implementer.ms, 600_000);
+  assert.match(asked.summary.join("\n"), /implementer: 4 h -> 1 h/);
+  assert.equal(r.env.engine.timeLimits(projectId).roles.implementer.ms, 4 * 3_600_000);
   assert.equal((await r.post("time-limits", body, asked.header)).status, 200);
   assert.equal(r.env.engine.timeLimits(projectId).roles.implementer.ms, 3_600_000);
   const max = await r.confirmed("time-limits", { maxMs: 1_800_000 });

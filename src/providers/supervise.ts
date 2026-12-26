@@ -4,6 +4,7 @@
  * stop the gateway is sealed before the provider is told to cancel, so a provider that ignores the request can do nothing
  * more; what was still waiting its turn is judged after that.
  */
+import { activityLog, type ToolActivity } from "./activity.ts";
 import { chargeableConnection } from "../workspace/catalogue.ts";
 import { modelMatches } from "./catalogue.ts";
 import { AUTOMATIC } from "../effort/policy.ts";
@@ -30,6 +31,8 @@ export interface RunReport {
   /** Only on a completed run; still to be validated by the engine's schemas. */
   output?: unknown;
   turns: number;
+  /** The limit of the run that ended it, where one did. */
+  limit?: "turns" | "time" | "budget" | "usage" | "size" | "context";
   usage: Usage;
   /** Files the provider asked to change that the approved plan does not allow. Nothing was done to them. */
   outsidePlan?: string[];
@@ -39,8 +42,13 @@ export interface RunReport {
   answered: boolean;
   /** The provider was told to stop and did not confirm that it had. */
   unconfirmed?: boolean;
+  /** The program said it summarised its own conversation during this run. */
+  compacted?: boolean;
   /** Standard Mode: how many times the provider's own tools acted. NEXUS recorded each; it did not mediate them. */
   nativeToolUses?: number;
+  activity?: { calls: ToolActivity[]; omitted: number; omittedByTool: Record<string, number> };
+  written?: string[];
+  commandsRun?: string[];
   /** What the provider's own program says it refused. */
   denied?: Array<{ tool: string; input: Record<string, unknown> }>;
 }
@@ -87,12 +95,15 @@ export interface SuperviseOptions {
   onAnswer?(turns: number): void;
   /** Told the start report once it has passed every test. */
   onStarted?(started: Extract<ProviderEvent, { type: "started" }>): void;
+  /** The provider's conversation to continue, where there is one. */
+  resume?: string;
+  /** What that conversation is sent in place of the prompt. */
+  followUp?: string;
 }
 
 /** The record of which model answered, where the connection names a kind of model and not one. */
 export const MODEL_ROW = "model:";
 const CANCEL_GRACE_MS = 5_000;
-const DEFAULT_MAX_EVENTS = 5_000;
 
 type Stop = { code: RunCode; reason: string };
 /** Ends a run that nothing is wrong with, but that the owner has to decide about. */
@@ -148,12 +159,22 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
   const nativeAllowed = (name: string): boolean => native && nativeNames.has(nativeToolName(name));
   const plannedMode = canonicalMode(o.plannedPermissionMode ?? c.permissionMode ?? "");
   let nativeUses = 0;
+  /** What the program's own tools were asked and what it says came of them. */
+  const activity = activityLog();
+  /** The paths its file tools named, as given (the record's copy is blanked): what a run wrote by name is not "generated". */
+  const written: string[] = [];
+  /** Its commands, and of them those it reported as having run: what each says it writes is what can count as generated. */
+  const asked = new Map<string, string>();
+  const commandsRun: string[] = [];
   let denied: RunReport["denied"];
   let refused: (() => string[]) | undefined;
   /** Set once the adapter has started a run, and once a result has arrived. */
   let run: ProviderRun | undefined;
   let begun = false;
   let answered = false;
+  let compacted = false;
+  /** Which limit ended the run, where one did. */
+  let limit: RunReport["limit"];
   const ran = (): boolean => begun && run?.ran?.() !== false;
   const end = (code: RunCode, reason: string, output?: unknown): RunReport => {
     const status = code === "COMPLETED" ? "completed" : NEEDS_DECISION.includes(code) ? "blocked" : code === "CANCELLED" ? "cancelled" : "failed";
@@ -161,7 +182,8 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
       return { status: "failed", code: "RECORDING_FAILED", reason: "the outcome could not be recorded", turns, usage: used, started: ran(), answered };
     }
     const outsidePlan = refused?.() ?? [];
-    return { status, code, reason, turns, usage: used, started: ran(), answered, ...(code === "COMPLETED" ? { output } : {}), ...(outsidePlan.length ? { outsidePlan } : {}), ...(nativeUses ? { nativeToolUses: nativeUses } : {}), ...(denied ? { denied } : {}) };
+    const ended = code === "TIMEOUT" ? "time" as const : code === "PROVIDER_FAILED" || code === "PROVIDER_BLOCKED" || limit === "size" ? limit : undefined;
+    return { status, code, reason, turns, ...(ended ? { limit: ended } : {}), ...(compacted ? { compacted } : {}), usage: used, started: ran(), answered, ...(code === "COMPLETED" ? { output } : {}), ...(outsidePlan.length ? { outsidePlan } : {}), ...(nativeUses ? { nativeToolUses: nativeUses } : {}), ...(activity.calls().length ? { activity: { calls: activity.calls(), omitted: 0, omittedByTool: {} }, written, commandsRun } : {}), ...(denied ? { denied } : {}) };
   };
 
   // Live execution runs only for a native connection the owner authorised for this configuration, with an adapter that says it is live.
@@ -205,9 +227,13 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
 
   /** Checks one event; returns why the run must stop now, if it must. */
   const apply = (e: ProviderEvent): Stop | null => {
-    if (e.type === "invalid") return { code: "PROTOCOL", reason: e.reason };
+    if (e.type === "invalid") { limit = e.limit ?? limit; return { code: "PROTOCOL", reason: e.reason }; }
     if (e.type === "failed") {
       if (result?.completed) return { code: "PROTOCOL", reason: "a failure after the result" };
+      if (!result) {
+        limit = e.limit;
+        turns = e.turns ?? turns;
+      }
       result ??= { completed: false, code: e.blocked ? "PROVIDER_BLOCKED" : "PROVIDER_FAILED", reason: e.reason };
       return null;
     }
@@ -254,7 +280,19 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
       case "tool-use":
         if (native && o.promptTool !== undefined && e.tool === o.promptTool) return { code: "UNMEDIATED_TOOL", reason: "the model used the approval tool itself: only the provider's program may ask the owner through it" };
         uses.push(callKey(e.tool, e.input)); return null;
+      case "tool-result": {
+        activity.result(e);
+        const command = asked.get(e.callId);
+        if (command !== undefined && (e.ok || e.exit !== undefined || /^Exit code \d+/.test(e.text ?? ""))) commandsRun.push(command);
+        return null;
+      }
       case "foreign-tool":
+        activity.use(e.callId, e.name, e.input);
+        if (e.callId !== undefined) { const command = (e.input as { command?: unknown } | undefined)?.command; if (typeof command === "string") asked.set(e.callId, command); }
+        if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(e.name)) {
+          const given = (e.input ?? {}) as Record<string, unknown>;
+          for (const key of ["file_path", "notebook_path", "path"]) if (typeof given[key] === "string") written.push(...(given[key] as string).split(", "));
+        }
         if (nativeAllowed(e.name)) {
           // The provider's own tool, under the provider's own permission prompts. NEXUS cannot prevent it, so it records that it happened.
           nativeUses += 1;
@@ -262,6 +300,8 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
         }
         return { code: "UNMEDIATED_TOOL", reason: `the provider used ${e.name}, which ${native ? "the owner did not approve (reported after the fact: the run is ended, what was done is not undone)" : "NEXUS does not mediate"}` };
       case "context":
+        // The program looking after its own memory is neither a tool nor a setting: it is noted, and what was told is told again later.
+        if (e.kind === "compaction") { compacted = true; return !native || record("done", "native-context:compaction") ? null : { code: "RECORDING_FAILED", reason: "a native event could not be recorded" }; }
         // The owner's own provider configuration at work, not a tool: recorded for a native connection, refused for a mediated one.
         if (!native) return { code: "UNMEDIATED_TOOL", reason: `the provider reported ${e.kind}, which NEXUS does not mediate` };
         return record("done", `native-context:${e.kind}`) ? null : { code: "RECORDING_FAILED", reason: "a native event could not be recorded" };
@@ -307,7 +347,7 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
   try {
     // What was decided for this run, where something was; else the connection's own setting. "automatic" is NEXUS's word only.
     const effort = o.effort !== undefined ? o.effort : c.effort === AUTOMATIC ? null : c.effort ?? null;
-    run = o.adapter.start({ runId: o.runId, model: c.model, prompt: o.prompt, signal: ended.signal, ...(effort === null ? {} : { effort }), ...(left === undefined ? {} : { authorisedMs: left }) }, gateway);
+    run = o.adapter.start({ runId: o.runId, model: c.model, prompt: o.prompt, signal: ended.signal, ...(o.resume === undefined ? {} : { resume: o.resume }), ...(o.followUp === undefined ? {} : { followUp: o.followUp }), ...(effort === null ? {} : { effort }), ...(left === undefined ? {} : { authorisedMs: left }) }, gateway);
     begun = true;
     const events = run.events[Symbol.asyncIterator]();
     for (let count = 1; ; count += 1) {
@@ -316,7 +356,9 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
       stop = o.signal?.aborted ? { code: "CANCELLED", reason: "the run was cancelled" } : gateway.violation
         ? { code: gateway.violation.code, reason: gateway.violation.message } : null;
       if (stop || next.done) break;
-      stop = count > (o.maxEvents ?? DEFAULT_MAX_EVENTS) ? { code: "PROTOCOL", reason: "the provider sent too many events" } : apply(next.value);
+      const tooMany = o.maxEvents !== undefined && count > o.maxEvents;
+      if (tooMany) limit = "size";
+      stop = tooMany ? { code: "PROTOCOL", reason: "the provider sent too many events" } : apply(next.value);
       if (stop) break;
     }
   } catch (e) {
@@ -331,7 +373,8 @@ export async function superviseRun(o: SuperviseOptions): Promise<RunReport> {
   }
 
   const stopped = async (s: Stop): Promise<RunReport> => {
-    try { o.onStop?.(s.code, s.reason); } catch { /* the report says it too */ }
+    // NEXUS's own safeguard on size is told as the run's end, not as the provider breaking a rule.
+    try { if (limit !== "size") o.onStop?.(s.code, s.reason); } catch { /* the report says it too */ }
     const confirmed = run === undefined || await cancel(run);
     // Only now, with the token gone and the program told to end, is what was still waiting judged.
     await gateway.judge();

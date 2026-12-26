@@ -172,7 +172,8 @@ The `id` is how your browser recognises your NEXUS afterwards and sends your sig
 On a new installation the [setup wizard](#the-setup-wizard) opens next.
 
 You stay signed in across restarts. NEXUS asks for the password again only for what cannot be taken back: accepting a
-result, rejecting an assignment, exporting evidence, changing the password and settling an unknown cost. To be asked for
+result, rejecting an assignment, exporting evidence, changing the password, settling an unknown cost, deleting files a run
+left and changing which of them NEXUS may delete by itself. To be asked for
 every change, start with `npm start -- --confirm-every-change`.
 
 **Settings** holds the time zone, the layout and your account.

@@ -11,7 +11,7 @@
  * this module neither validates nor repairs it - the engine's strict schemas do that.
  */
 import type { Role } from "../../agents.ts";
-import { DELIVERY_KINDS, DELIVERY_REACH } from "../../documents.ts";
+import { CARRIED_KINDS, DELIVERY_KINDS, DELIVERY_REACH } from "../../documents.ts";
 
 export const ENVELOPE_SCHEMA = "nexus.cli-envelope/1";
 const ENVELOPE_KEYS = ["schema", "outcome", "reason", "output"];
@@ -34,7 +34,7 @@ export function interpretStructuredOutput(raw: unknown): Interpreted {
     return output !== undefined && reason === undefined ? { kind: "completed", output } : { kind: "invalid-envelope", raw };
   }
   if (outcome === "blocked" || outcome === "failed") {
-    if (typeof reason !== "string" || reason.trim() === "" || reason.length > 500 || output !== undefined) return { kind: "invalid-envelope", raw };
+    if (typeof reason !== "string" || reason.trim() === "" || output !== undefined) return { kind: "invalid-envelope", raw };
     return { kind: outcome, reason: reason.trim() };
   }
   return { kind: "invalid-envelope", raw };
@@ -43,31 +43,31 @@ export function interpretStructuredOutput(raw: unknown): Interpreted {
 // ---- JSON Schemas handed to the CLI (a hint to the model; the NEXUS validator remains the authority) ----
 
 type Js = Record<string, unknown>;
-const str = (maxLength = 2000): Js => ({ type: "string", minLength: 1, maxLength });
-const strings = (): Js => ({ type: "array", items: str(300) });
+const str = (): Js => ({ type: "string", minLength: 1 });
+const strings = (): Js => ({ type: "array", items: str() });
 const obj = (properties: Record<string, Js>, required: string[]): Js => ({ type: "object", properties, required, additionalProperties: false });
 /**
  * What the model is told of a piece of evidence (Q7, as observed: a model wrote several paths and a remark into one "file" reference). The
  * engine reads such a reference path by path and refuses it if one is outside the workspace; this asks for the plain form to begin with.
  */
 export const EVIDENCE_REF_RULE = 'For kind "file": exactly ONE path of a file inside the workspace, relative to its root (for example src/app.js), optionally followed by a line or a range of lines (src/app.js:12 or src/app.js:12-20), and nothing else. One item for each file. What you want to say about a file goes in a separate item of kind "note". For "test", "log" and "note": plain words.';
-const evidence: Js = { type: "array", items: obj({ kind: { enum: ["file", "test", "log", "note"] }, ref: { ...str(500), description: EVIDENCE_REF_RULE } }, ["kind", "ref"]) };
+const evidence: Js = { type: "array", items: obj({ kind: { enum: ["file", "test", "log", "note"] }, ref: { ...str(), description: EVIDENCE_REF_RULE } }, ["kind", "ref"]) };
 
-const lines = (minItems = 0): Js => ({ type: "array", minItems, maxItems: 30, items: str(500) });
+const lines = (minItems = 0): Js => ({ type: "array", minItems, items: str() });
 const delivery: Js = obj({
-  kind: { enum: [...DELIVERY_KINDS] }, summary: str(1000), reach: { enum: [...DELIVERY_REACH] },
-  entry: { ...str(300), description: "Only an .html file of the workspace that is opened to use the application, relative to its root. Leave it out otherwise." },
-  address: { ...str(200), description: "Only http://127.0.0.1 or http://localhost, where the application answers once the owner has started it. Leave it out otherwise." },
+  kind: { enum: [...DELIVERY_KINDS] }, summary: str(), reach: { enum: [...DELIVERY_REACH] },
+  entry: { ...str(), description: "Only an .html file of the workspace that is opened to use the application, relative to its root. Leave it out otherwise." },
+  address: { ...str(), description: "Only http://127.0.0.1 or http://localhost, where the application answers once the owner has started it. Leave it out otherwise." },
   prerequisites: lines(), install: lines(), launch: lines(1), use: lines(1), limitations: lines(),
 }, ["kind", "summary", "reach", "prerequisites", "install", "launch", "use", "limitations"]);
 /** The same document with `delivery` among what it must hold. */
 const owing = (doc: Js): Js => ({ ...doc, required: [...(doc.required as string[]), "delivery"] });
 
 const implementationReport: Js = obj({
-  schema: { const: "nexus.implementation-report/1" }, assignmentId: str(96), sessionId: str(96), status: { const: "completed" }, summary: str(),
-  changes: { type: "array", minItems: 1, items: obj({ path: str(300), description: str(500) }, ["path", "description"]) },
-  requirementCoverage: { type: "array", minItems: 1, items: obj({ requirementId: str(96), status: { enum: ["implemented", "partial", "not_implemented"] }, evidence }, ["requirementId", "status", "evidence"]) },
-  findingResponses: { type: "array", items: obj({ findingId: str(96), response: { enum: ["fixed", "disputed"] }, rationale: str(1000) }, ["findingId", "response", "rationale"]) },
+  schema: { const: "nexus.implementation-report/1" }, assignmentId: str(), sessionId: str(), status: { const: "completed" }, summary: str(),
+  changes: { type: "array", minItems: 1, items: obj({ path: str(), description: str() }, ["path", "description"]) },
+  requirementCoverage: { type: "array", minItems: 1, items: obj({ requirementId: str(), status: { enum: ["implemented", "partial", "not_implemented"] }, evidence }, ["requirementId", "status", "evidence"]) },
+  findingResponses: { type: "array", items: obj({ findingId: str(), response: { enum: ["fixed", "disputed"] }, rationale: str() }, ["findingId", "response", "rationale"]) },
   delivery,
 }, ["schema", "assignmentId", "sessionId", "status", "summary", "changes", "requirementCoverage"]);
 
@@ -82,37 +82,54 @@ function reportFor(step: unknown): Js {
 }
 
 const reviewFindings: Js = obj({
-  schema: { const: "nexus.review-findings/1" }, assignmentId: str(96), sessionId: str(96), candidateId: str(96), verdict: { enum: ["pass", "fail"] },
-  findings: { type: "array", items: obj({ id: str(96), severity: { enum: ["blocking", "non_blocking"] }, requirementIds: strings(), description: str(), evidence }, ["id", "severity", "requirementIds", "description", "evidence"]) },
-}, ["schema", "assignmentId", "sessionId", "candidateId", "verdict", "findings"]);
+  schema: { const: "nexus.review-findings/1" }, assignmentId: str(), sessionId: str(), candidateId: str(), verdict: { enum: ["pass", "fail"] },
+  findings: { type: "array", items: obj({ id: str(), severity: { enum: ["blocking", "non_blocking"] }, requirementIds: strings(), description: str(), evidence }, ["id", "severity", "requirementIds", "description", "evidence"]) },
+  checks: { type: "array", description: "One entry per requirement: your result, how you checked it, and where.", items: obj({ requirementId: str(), result: { enum: ["met", "unmet", "unverified"] }, method: str(), evidence }, ["requirementId", "result", "method", "evidence"]) },
+  notPerformed: { type: "array", description: "What you could not check or run, and why. Empty if nothing.", items: str() },
+}, ["schema", "assignmentId", "sessionId", "candidateId", "verdict", "findings", "checks", "notPerformed"]);
 
 const implementationAssignment: Js = obj({
-  schema: { const: "nexus.implementation-assignment/1" }, assignmentId: str(96), projectId: str(96),
-  requirementsSnapshot: obj({ id: str(96), version: { type: "integer", minimum: 1 }, digest: { type: "string", pattern: "^sha256:[0-9a-f]{64}$" } }, ["id", "version", "digest"]), summary: str(),
-  tasks: { type: "array", minItems: 1, items: obj({ id: str(96), description: str(), requirementIds: strings() }, ["id", "description", "requirementIds"]) },
-  workspace: obj({ root: str(500), allowedPaths: { type: "array", minItems: 1, items: str(300) } }, ["root", "allowedPaths"]),
-  capabilities: { type: "array", description: "Shell commands the Implementer is likely to need beyond running the tests, each one plain command such as npm run build or node scripts/check.mjs. Empty if none.", items: obj({ command: str(500), why: str(300) }, ["command", "why"]) },
-  verification: { type: "array", description: "Every command that verifies the work, as it is to be run from the project folder: node --test <file>, npm test or npm run <script>. Empty if none.", maxItems: 10, items: obj({ command: str(500), why: str(300) }, ["command", "why"]) },
+  schema: { const: "nexus.implementation-assignment/1" }, assignmentId: str(), projectId: str(),
+  requirementsSnapshot: obj({ id: str(), version: { type: "integer", minimum: 1 }, digest: { type: "string", pattern: "^sha256:[0-9a-f]{64}$" } }, ["id", "version", "digest"]), summary: str(),
+  tasks: { type: "array", minItems: 1, items: obj({ id: str(), description: str(), requirementIds: strings() }, ["id", "description", "requirementIds"]) },
+  workspace: obj({ root: str(), allowedPaths: { type: "array", minItems: 1, items: str() } }, ["root", "allowedPaths"]),
+  capabilities: { type: "array", description: "Shell commands the Implementer is likely to need beyond running the tests, each one plain command such as npm run build or node scripts/check.mjs. Empty if none.", items: obj({ command: str(), why: str() }, ["command", "why"]) },
+  verification: { type: "array", description: "Every command that verifies the work, as it is to be run from the project folder: node --test <file>, npm test or npm run <script>. Empty if none.", items: obj({ command: str(), why: str() }, ["command", "why"]) },
 }, ["schema", "assignmentId", "projectId", "requirementsSnapshot", "summary", "tasks", "workspace"]);
 
 const cause: Js = { enum: ["implementation", "operational", "unclear"], description: "Give it with every unmet result. implementation: the work itself is wrong and changing it would put it right. operational: access, a tool, a permission or the environment stood in the way. unclear: you cannot tell which." };
 const verificationResult: Js = obj({
-  schema: { const: "nexus.verification-result/1" }, assignmentId: str(96), sessionId: str(96), candidateId: str(96), overall: { enum: ["pass", "fail"] },
-  results: { type: "array", minItems: 1, items: obj({ requirementId: str(96), result: { enum: ["met", "unmet", "unverified"] }, cause, evidence }, ["requirementId", "result", "evidence"]) },
+  schema: { const: "nexus.verification-result/1" }, assignmentId: str(), sessionId: str(), candidateId: str(), overall: { enum: ["pass", "fail"] },
+  results: { type: "array", minItems: 1, items: obj({ requirementId: str(), result: { enum: ["met", "unmet", "unverified"] }, cause, evidence }, ["requirementId", "result", "evidence"]) },
   delivery: obj({ result: { enum: ["met", "unmet", "unverified"] }, cause, evidence }, ["result", "evidence"]),
+  instructions: { ...str(), description: "With a fail that the work must put right: what the Implementer is to do. Leave it out otherwise." },
   accessProblem: { ...str(), description: "What kept you from reading or running something. Not a defect of the work and not an owner decision. Leave it out otherwise." },
-  ownerDecision: { ...str(), description: "Only when correcting the work is not enough and the owner has to decide. Leave it out otherwise." },
+  ownerDecision: { ...str(), description: "Only when correcting the work is not enough and the owner has to decide, a stalled engineering effort included. Leave it out otherwise." },
+  progress: { ...str(), description: "With overall fail after an earlier rejection: what has advanced since it. Leave it out where nothing has." },
+  reviewDisagreement: { ...str(), description: "Where you differ from the Reviewer's verdict. With overall pass where it failed: why its findings do not stand against the requirements. With a fail for correction of a requirement it passed with non-blocking findings: what is left unmet and why the work cannot be accepted so. Leave it out otherwise." },
+  carried: { type: "array", description: "What you accept the work with: findings that do not stop acceptance, limitations, details for a later stage, decisions still the owner's. Empty or left out if none.", items: obj({ kind: { enum: [...CARRIED_KINDS] }, note: str() }, ["kind", "note"]) },
 }, ["schema", "assignmentId", "sessionId", "candidateId", "overall", "results"]);
 
+const reviewBrief: Js = obj({
+  schema: { const: "nexus.review-brief/1" }, assignmentId: str(), sessionId: str(), candidateId: str(),
+  instructions: { ...str(), description: "What the independent Reviewer is to verify of this candidate, and how." },
+}, ["schema", "assignmentId", "sessionId", "candidateId", "instructions"]);
+
+const continuationResult: Js = obj({
+  schema: { const: "nexus.continuation-result/1" }, assignmentId: str(), sessionId: str(),
+  next: { enum: ["continue", "owner"] }, reason: str(), guidance: { ...str(), description: "What the next run should know to finish the step. Leave it out otherwise." },
+}, ["schema", "assignmentId", "sessionId", "next", "reason"]);
+
 const decisionResult: Js = obj({
-  schema: { const: "nexus.decision-result/1" }, assignmentId: str(96), sessionId: str(96), candidateId: str(96),
-  decisions: { type: "array", minItems: 1, items: obj({ requestId: str(96), decision: { enum: ["allow", "refuse", "escalate"] }, reason: str(500), instruction: { ...str(500), description: "With refuse: how the Implementer is to go on within what was delegated. Leave it out otherwise." } }, ["requestId", "decision", "reason"]) },
+  schema: { const: "nexus.decision-result/1" }, assignmentId: str(), sessionId: str(), candidateId: str(),
+  decisions: { type: "array", minItems: 1, items: obj({ requestId: str(), decision: { enum: ["allow", "refuse", "escalate"] }, reason: str(), instruction: { ...str(), description: "With refuse: how the Implementer is to go on within what was delegated. Leave it out otherwise." } }, ["requestId", "decision", "reason"]) },
 }, ["schema", "assignmentId", "sessionId", "candidateId", "decisions"]);
 
 /** The shape of the NEXUS document a step answers with, by the document's name: every role's, the Architect's two included (NEXUS-15). Undefined: no such document. */
 const BY_NAME: Readonly<Record<string, Js>> = {
   "nexus.implementation-assignment/1": implementationAssignment, "nexus.implementation-report/1": implementationReport,
   "nexus.review-findings/1": reviewFindings, "nexus.verification-result/1": verificationResult, "nexus.decision-result/1": decisionResult,
+  "nexus.continuation-result/1": continuationResult, "nexus.review-brief/1": reviewBrief,
 };
 export const documentSchemaNamed = (name: unknown): Js | undefined => (typeof name === "string" && Object.hasOwn(BY_NAME, name) ? BY_NAME[name] : undefined);
 /** A value the provider is not left to type: a single-value enum, which strict structured output enforces. */
@@ -172,7 +189,7 @@ export const documentSchemaFor = (role: Exclude<Role, "architect">): Js => (role
 /** The JSON Schema for `--json-schema`: a top-level object (envelope) whose `output` is the role's NEXUS document. */
 export function jsonSchemaFor(role: Exclude<Role, "architect">, step?: string, delivery = false): Js {
   return obj({
-    schema: { const: ENVELOPE_SCHEMA }, outcome: { enum: ["completed", "blocked", "failed"] }, reason: str(500),
+    schema: { const: ENVELOPE_SCHEMA }, outcome: { enum: ["completed", "blocked", "failed"] }, reason: str(),
     output: role !== "implementer" ? reviewFindings : delivery ? owing(reportFor(step)) : reportFor(step),
   }, ["schema", "outcome"]);
 }

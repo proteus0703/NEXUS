@@ -13,7 +13,7 @@ export const SYNTHETIC_LABEL = "SYNTHETIC OWNER - demonstration only, not authen
 
 /** Stages drawn in the progress strip. Display only: the engine's transition table is the authority on the workflow. */
 export const STAGES = [
-  "ASSIGNED", "ARCHITECTURE_ASSESSMENT", "REQUIREMENTS_APPROVAL", "IMPLEMENTATION", "INDEPENDENT_REVIEW",
+  "ASSIGNED", "ARCHITECTURE_ASSESSMENT", "REQUIREMENTS_APPROVAL", "IMPLEMENTATION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW",
   "ARCHITECT_ASSESSMENT", "AWAITING_OWNER_APPROVAL", "ACCEPTED",
 ];
 
@@ -79,8 +79,10 @@ export function summarizeOutput(step, output) {
   const n = (/** @type {unknown} */ v) => (Array.isArray(v) ? v.length : 0);
   if (step === "ARCHITECTURE_ASSESSMENT") return `plan: ${clipText(String(o.summary ?? ""), 100)} (${n(o.tasks)} task(s))`;
   if (step === "IMPLEMENTATION" || step === "CORRECTION") return `${clipText(String(o.summary ?? ""), 80)} (${n(o.changes)} change(s))`;
+  if (step === "VERIFICATION_BRIEFING") return "what the Reviewer is to verify";
   if (step === "INDEPENDENT_REVIEW") return `verdict ${String(o.verdict ?? "?")}, ${n(o.findings)} finding(s)`;
   if (step === "DELEGATION_DECISION") return `${n(o.decisions)} permission decision(s)`;
+  if (step === "CONTINUATION_DECISION") return `unfinished step: ${String(o.next ?? "?")}`;
   if (step === "ARCHITECT_ASSESSMENT") return `assessment ${String(o.overall ?? "?")} over ${n(o.results)} requirement(s)`;
   return clipText(String(JSON.stringify(output)), 160);
 }

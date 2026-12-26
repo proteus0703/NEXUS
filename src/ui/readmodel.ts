@@ -53,7 +53,7 @@ function requestingRole(decision: string, retryState: string | null, suspendedFr
   if (decision === "extend_correction_limit") return retryState === "ARCHITECT_ASSESSMENT" ? "architect" : "reviewer";
   return roleOfState(retryState ?? suspendedFrom ?? state);
 }
-const STEP_AGENT: Record<string, Role> = { ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer", CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect" };
+const STEP_AGENT: Record<string, Role> = { ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer", CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect", CONTINUATION_DECISION: "architect", VERIFICATION_BRIEFING: "architect" };
 const OUTPUT_LIMIT = 20_000;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -232,18 +232,17 @@ export function buildAssignmentModel(ctx: ModelContext, projectId: string, assig
 
   const finishedWork = engine.completedWork(projectId, assignmentId).map((w) => {
     const role = STEP_AGENT[w.step]!;
-    const cannot = !w.usable ? (w.why ?? "Its answer cannot be read.")
-      : halted !== null ? "Clear the halt first."
-      : a.state !== w.step ? "Resume the assignment first."
-      : null;
-    return { runId: w.runId, role, step: w.step, at: w.at, turns: w.turns, usable: w.usable, cannot, ...(w.refused === undefined ? {} : { refused: w.refused }) };
+    const stopped = halted !== null ? "Clear the halt first." : a.state !== w.step ? "Resume the assignment first." : null;
+    const cannot = !w.usable ? (w.why ?? "Its answer cannot be read.") : w.reopens && halted === null ? null : stopped;
+    return { runId: w.runId, role, step: w.step, at: w.at, turns: w.turns, usable: w.usable, cannot, cannotRunAgain: stopped, ...(w.refused === undefined ? {} : { refused: w.refused }) };
   });
-  const derived = deriveControls({ assignment: a, halted: halted !== null, openRequest: open, unrecoveredRun, running, confirmable: open ? ctx.confirmable(open.id) : false, projectHalted: engine.projectHaltInfo(projectId) !== null, projectPaused: engine.projectPauseInfo(projectId) !== null });
+  const derived = deriveControls({ assignment: a, halted: halted !== null, openRequest: open, unrecoveredRun, running, confirmable: open ? ctx.confirmable(open.id) : false, projectHalted: engine.projectHaltInfo(projectId) !== null, projectPaused: engine.projectPauseInfo(projectId) !== null, abandonable: engine.abandonRefusal(projectId, assignmentId) === null });
   // A step whose finished work is waiting is not run: the engine refuses it until the owner has said which.
-  const controls = finishedWork.length === 0 ? derived : { ...derived, step: false, run: false, notes: [...derived.notes, finishedWork.some((w) => w.refused !== undefined) ? "An answer that was refused would be accepted as NEXUS judges it now. Use it, or run the step again." : "Finished work of a run that was cut off is waiting. Use it, or run the step again."] };
+  const reopens = finishedWork.some((w) => w.cannot === null && w.cannotRunAgain !== null);
+  const controls = finishedWork.length === 0 ? derived : reopens ? { ...derived, step: false, run: false, notes: [...derived.notes, "The finished work can be used as it is, without approving a retry. A retry is only for running the step again."] } : { ...derived, step: false, run: false, notes: [...derived.notes, finishedWork.some((w) => w.refused !== undefined) ? "An answer that was refused would be accepted as NEXUS judges it now. Use it, or run the step again." : "Finished work of a run that was cut off is waiting. Use it, or run the step again."] };
 
   return {
-    project: { id: project.id, name: project.name, workspaceRoot: project.workspaceRoot, config: { ...project.config } },
+    project: { id: project.id, name: project.name, workspaceRoot: project.workspaceRoot, config: { ...project.config, ...engine.executionPolicy(projectId) } },
     gate: checkGate(engine, ctx.db, { projectId, id: assignmentId }),
     panels: {
       architect: { agent: agentOf("architect"), instructions: plan, requirements: snapshot, sessions: sessionsOf("architect"), runs: runsOf("architect") },
@@ -255,6 +254,8 @@ export function buildAssignmentModel(ctx: ModelContext, projectId: string, assig
         approval: open ? approvalView(ctx, open) : null,
         finishedWork,
         correctable: engine.correctable(projectId, assignmentId),
+        recoverable: engine.recoverable(projectId, assignmentId),
+        leftovers: engine.leftovers(projectId, assignmentId),
         stops: stopViews(engine, h, unrecoveredRun && !running, recoveryNote(ctx.db, projectId, assignmentId)),
         delivery: deliveryView(engine, ctx.db, projectId, assignmentId),
         snapshot: { id: snapshot.id, version: snapshot.version, digest: snapshot.digest, frozenAt: snapshot.frozenAt, requirementCount: snapshot.requirements.length },

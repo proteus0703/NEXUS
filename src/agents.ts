@@ -1,11 +1,15 @@
 import type {
-  ArchitectureRequest, AssessmentRequest, DecisionRequest, CorrectionRequest, ImplementationAssignment, RequirementText, ReviewRequest,
+  ArchitectureRequest, AssessmentRequest, BriefingRequest, ContinuationRequest, DecisionRequest, CorrectionRequest, ImplementationAssignment, RequirementText, ReviewRequest,
 } from "./documents.ts";
 
 export type Role = "architect" | "implementer" | "reviewer";
 
 /** Context NEXUS supplies with every request (a real agent would hold this in its own session). */
 export interface AgentContext {
+  /** The approved plan, for a correction: a conversation begun again has not been told it. */
+  plan?: ImplementationAssignment;
+  /** Set where this step's last answer could not be used: it is given back to its author to be repaired. */
+  repair?: { errors: string; answer: string };
   requirements: RequirementText[];
   workspaceRoot: string;
   allowedPaths: string[] | null;
@@ -19,6 +23,12 @@ export interface AgentContext {
   timeLimitMs?: number;
   /** The work is handed over with delivery instructions: the report gives them and the assessment verifies them. */
   delivery?: boolean;
+  /** An earlier run of this step stopped at a limit and left work in the folder. The files are named by NEXUS; the rest is a note. */
+  continuation?: { reason: string; files: string[]; guidance?: string; report?: string };
+  /** Said to a Reviewer or Architect of a candidate that was adopted from a run that had not succeeded. */
+  provenance?: string;
+  /** What is on record of the runs that made the candidate under review (handover.ts). */
+  evidence?: Record<string, unknown>;
   /** What must survive a halt, a stop or a crash, told at once. */
   record?: RunRecorder;
 }
@@ -36,16 +46,18 @@ export interface RunRecorder {
 }
 
 interface RequestBase {
-  runId: string; sessionId: string; projectId: string; assignmentId: string; maxTurns: number; context: AgentContext;
+  runId: string; sessionId: string; projectId: string; assignmentId: string; maxTurns?: number | undefined; context: AgentContext;
 }
 /** What NEXUS asks an agent to do. The step determines the role and the type of the input. */
 export type AgentRequest =
   | (RequestBase & { role: "architect"; step: "ARCHITECTURE_ASSESSMENT"; input: ArchitectureRequest })
   | (RequestBase & { role: "implementer"; step: "IMPLEMENTATION"; input: ImplementationAssignment })
+  | (RequestBase & { role: "architect"; step: "VERIFICATION_BRIEFING"; input: BriefingRequest })
   | (RequestBase & { role: "reviewer"; step: "INDEPENDENT_REVIEW"; input: ReviewRequest })
   | (RequestBase & { role: "implementer"; step: "CORRECTION"; input: CorrectionRequest })
   | (RequestBase & { role: "architect"; step: "ARCHITECT_ASSESSMENT"; input: AssessmentRequest })
-  | (RequestBase & { role: "architect"; step: "DELEGATION_DECISION"; input: DecisionRequest });
+  | (RequestBase & { role: "architect"; step: "DELEGATION_DECISION"; input: DecisionRequest })
+  | (RequestBase & { role: "architect"; step: "CONTINUATION_DECISION"; input: ContinuationRequest });
 
 /**
  * Explicit outcome states: completed, blocked or failed. `output` is untrusted until the engine has validated it;
@@ -62,7 +74,14 @@ export interface AgentResponse {
   changed?: string[];
   /** With `blocked`: nothing was tried, and the owner has a question to answer first. The run is not counted against the step. */
   unattempted?: boolean;
+  /** With `blocked` or `failed`: the run ended at this limit of the provider's run, as the adapter saw it. */
+  /** A fingerprint of the folder as a run that stopped at a limit left it: the same one again is not progress. */
+  workspaceState?: string;
+  limit?: RunLimit;
 }
+/** Which limit ended a run. A turn limit or a stream safeguard is continued without the owner; money and subscription limits never are. */
+export type RunLimit = "turns" | "time" | "budget" | "usage" | "size" | "context";
+export const RUN_LIMITS: readonly RunLimit[] = ["turns", "time", "budget", "usage", "size", "context"];
 
 export interface AgentAdapter {
   readonly agentId: string;

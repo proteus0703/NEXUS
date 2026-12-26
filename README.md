@@ -1,183 +1,166 @@
 # NEXUS by Proteus
 
-**Three AI engineering roles, one human in charge.** NEXUS is a self-hosted web application that runs a software task
-through an **Architect**, an **Implementer** and an independent **Reviewer**, each on an AI provider you connect. You
-approve the plan, and nothing is accepted until you accept it.
+**An AI-powered engineering workspace where several AI models plan, build, review and deliver software together, and you stay
+in charge.**
+
+NEXUS runs on your own Windows computer and opens in your browser. An **Architect** plans the work and directs it, an
+**Implementer** builds it, and an independent **Reviewer** checks it. Each role uses an AI provider you connect: **Claude
+Code**, **OpenAI Codex** or a local model through **Ollama**. You approve the plan, and nothing is accepted until you accept
+it.
 
 
-> **Version 0.7.0 is an open-source Engineering Preview: its source is available, and it is not production-ready software.**
-> There is no packaged or tagged release. A provider's program runs with your own rights,
-> under your own sign-in to that provider, and NEXUS does not isolate it. Use it only on a computer and with projects you
-> trust, and not for work you cannot afford to lose.
+> **Version 0.9.0 is an early release, not production-ready software.** A provider's program runs with your own rights, under
+> your own sign-in to that provider, and NEXUS does not isolate it. Use it on a computer and with projects you trust, and not
+> for work you cannot afford to lose. There has been no independent security audit.
 
 ![The NEXUS workspace: the three roles, the engineering control panel and the project list](docs/user-guide/images/overview.png)
 
-*The pictures in this README and in the guide are of the real interface with a stand-in provider and invented data.*
+*The pictures here and in the guide show the real interface with a stand-in provider and invented data.*
 
-## What problem it solves
+## Who it is for
 
-An AI agent that writes code also tends to report that the code is right. NEXUS separates the roles and keeps the decisions
-with you: one role plans, another builds, a third that did not build it checks it, a fixed engine decides what may happen
-next, and every step, decision and finding is recorded.
+One developer, or one technically confident owner of a small project, who wants AI agents to do the engineering while keeping
+the decisions: someone who wants a second model to check the first one's work, and a record of who did what. It is not for
+shared or corporate computers, sensitive data or security-critical systems.
 
-## Key features
-
-- **A fixed engineering workflow**: requirements, plan, your approval, implementation, independent review, a limited number
-  of correction rounds, final verification, your acceptance. A role cannot approve its own work.
-- **Architect supervision and bounded delegation**: for one assignment you can delegate a named part of Claude Code's
-  permission prompts. NEXUS decides reading and git inspection, the Architect decides npm scripts and node files between
-  runs, and every decision is checked against what you delegated. It widens what runs without you and confines nothing.
-- **Independent verification**: the plan registers the commands that verify the work. The Reviewer and the Architect can
-  run them themselves, and a review or assessment is not accepted if the project folder differs when it ends.
-- **Automatic correction routing**: review findings, and what the Architect finds not met through a fault of the work, go
-  back to the Implementer by themselves. What could not be verified is never passed, and is not sent for correction.
-- **Evidence continuity**: the assessing Architect is given NEXUS's own record of the assignment, with what NEXUS noted,
-  what agents worded and what nobody recorded kept apart.
-- **A provider, model and reasoning effort per role and per project**, set from the role's own dialog, with a default team
-  from a first-run setup wizard.
-- **Persistent consent with limits**: you consent to a connection once, it holds until you take it back or change it, and
-  run, time and cost limits apply.
-- **Your own project folders**, new or existing, and a blueprint folder for requirement documents.
-- **Control**: pause, resume, an emergency halt that needs no password, recovery after a stop, retry and archive.
-- **Delivery**: for accepted work, instructions for starting it, checked by the Architect against the project.
-- **Records**: a signed, redacted evidence package with an offline check. It is not tamper-proof.
-- **Optional remote access** over HTTPS with device pairing, and a layout for narrow screens. A desktop icon on Windows.
-
-## Use cases
-
-- Small applications, scripts and pages built or changed on your own computer, with a plan you approve first.
-- Changes to an existing codebase of yours, where a second model reviews what the first one wrote.
-- Mixing providers, for instance one that plans, another that builds and a local model that reviews.
-- Keeping a record of who was asked to do what, what they reported and what you decided.
-
-It is not for shared or corporate computers, sensitive data or security-critical systems.
-
-## The three-role architecture
+## How it works
 
 ```mermaid
 flowchart LR
-    You((You, the owner)) <--> UI[NEXUS in your browser]
-    UI <--> Engine[NEXUS engine and records<br/>on your computer]
-    Engine --> A[Architect<br/>plans and verifies]
-    Engine --> I[Implementer<br/>builds]
-    Engine --> R[Reviewer<br/>checks independently]
-    A & I & R --> P[The provider chosen for each role]
-    I --> F[(Project folder)]
+    You((You)) -->|approve plan| A[Architect<br/>plans, directs, judges]
+    A -->|instructions| I[Implementer<br/>builds]
+    I -->|candidate| R[Reviewer<br/>checks independently]
+    R -->|findings| A
+    A -->|corrections| I
+    A -->|ready| You
+    You -->|accept| D[Delivery folder]
 ```
 
-More: [architecture](docs/architecture.md), [the engineering workflow](docs/user-guide/04-workflow.md).
+1. You describe what you want. The Architect turns it into a plan, and you approve it.
+2. The Implementer builds it. The Architect tells the Reviewer what to verify, and the Reviewer checks the candidate.
+3. The Architect reads the review and the record, judges every requirement, and sends corrections back by itself where the
+   work is at fault, up to **five correction rounds** unless you choose otherwise.
+4. You accept or reject. Accepted work is copied into a delivery folder with instructions for starting it.
 
-![A plan waiting for the owner's approval](docs/user-guide/images/plan-approval.png)
+## Features
 
-## Providers and billing
+**Collaboration**
+- Architect-directed workflow with independent review. A role cannot approve its own work.
+- **Persistent provider sessions**: with Claude Code and Codex, each role keeps one conversation for the whole assignment, so
+  follow-ups and corrections carry their context. No role sees another's conversation.
+- A provider, model and reasoning effort per role and per project, with a default team from a first-run setup wizard.
+- Verification commands registered in the plan, which the Reviewer and Architect can run themselves.
 
-| Provider | State | How it is paid for | Run live by the owner as |
+**Running unattended**
+- Work moves from role to role without you until a decision is yours.
+- You can delegate a named part of Claude Code's permission prompts for one assignment.
+- Where progress stalls, a limit is reached, or something cannot be verified, NEXUS stops and says why. What nobody checked
+  is never recorded as passed.
+
+**Control and recovery**
+- Pause, halt, and an emergency halt that needs no password.
+- After an interruption, NEXUS keeps finished work, repeats nothing that may already have run or cost you, and waits for you
+  where it is not certain.
+- End an assignment you will not finish; archive and restore projects.
+
+**Your projects**
+- Work in your own folders, new or existing, on any local drive, with an optional folder of requirement documents.
+- NEXUS's working files stay in one `.nexus` folder inside the project.
+- A delivery folder for accepted work, storage figures, and a password-confirmed **purge** of development files.
+- A signed, redacted evidence package with an offline check. It is not tamper-proof.
+
+**Interface**
+- **Normal** view for conversations and decisions, **Expert** view for the stored record behind them.
+- Optional remote access over HTTPS with paired devices, a narrow-screen layout, and a Windows desktop icon.
+
+![Accepted work and how to start it](docs/user-guide/images/delivery.png)
+
+## Providers, sign-in and billing
+
+| Provider | Sign-in | What a run costs | Run live in the roles |
 |---|---|---|---|
-| Claude Code | Integrated | Your Claude subscription. A run that reports an API key is stopped, though a request already sent could be charged | Architect, Implementer, Reviewer |
-| OpenAI Codex | Integrated | Your ChatGPT plan only. Codex signed in with an API key is not started | Architect |
-| Ollama | Integrated | A model on your computer, with no charge per use. A cloud model through a signed-in Ollama can be billed by Ollama | Reviewer |
+| Claude Code | Your Claude subscription. A run that reports an API key is stopped, though a request already sent could be charged | Your plan's allowance | Architect, Implementer, Reviewer |
+| OpenAI Codex | Your ChatGPT plan only. Codex signed in with an API key is not started | Your plan's allowance | Architect, Implementer, Reviewer |
+| Ollama | None for local models | No charge per use. A cloud model through a signed-in Ollama can be billed by Ollama | Reviewer |
 
-NEXUS takes and stores no provider key. Runs count against your plan's allowance, and extra usage you have switched on at
-a vendor can be charged. Codex has not been run live as Implementer or Reviewer, nor Ollama as Architect or Implementer.
+You install and sign in to each program yourself. NEXUS asks for no provider key and stores none. Extra usage you have
+switched on at a vendor can be charged. Other providers are not implemented. Details: [providers](docs/providers.md).
 
-- **Found but not supported** (the setup wizard recognises the program and cannot connect it): LM Studio, llama.cpp,
-  GPT4All, Gemini CLI, GitHub Copilot CLI.
-- **Planned and not built**: Google, GitHub Copilot, Azure OpenAI, DeepSeek, OpenRouter, LM Studio, a custom
-  OpenAI-compatible endpoint.
-
-Details and what has been shown: [providers](docs/providers.md).
+One assignment has run across all three, accepted by the owner on 23 December 2026:
+Codex as Architect (plan and final verification), Claude Code as Implementer and Ollama as Reviewer.
+Ollama has not been run live as Architect or Implementer.
 
 ![Choosing a provider, model and effort for one role](docs/user-guide/images/role-dialog.png)
 
-## Installation and quick start
+## Quick start
 
-You need Windows (the only system tested: Windows 11, x64), npm with a Node.js 24, NEXUS's own copy of Node.js 24.24.0
-([how to install it](docs/install.md#nexuss-own-copy-of-nodejs)), and at least one of the three providers, installed and
-signed in by you. Running NEXUS needs no packages to be installed.
+You need Windows 11 (x64), a Node.js 24 with npm, NEXUS's own copy of Node.js 24.24.0
+([how](docs/install.md#nexuss-own-copy-of-nodejs)), and at least one provider installed and signed in. NEXUS needs no
+packages to run.
+
+1. Download `NEXUS-v0.9.0-windows.zip` and its `.sha256` file from the release, and compare the checksum:
+   `certutil -hashfile NEXUS-v0.9.0-windows.zip SHA256`
+2. Unpack it inside your user profile.
+3. Set up [NEXUS's copy of Node.js](docs/install.md#nexuss-own-copy-of-nodejs) in a `runtime` folder beside the unpacked one.
+4. In the unpacked folder:
 
 ```
 npm start
 ```
 
-The first start builds a small launcher with the C# compiler that comes with Windows. Without its own copy of Node.js NEXUS
-does not start, unless yours is 24.24.0 or later and you set `NEXUS_RUNTIME=system`: it never falls back by itself.
+5. Copy exactly the address it prints into your browser, choose your owner password, and follow the setup wizard.
 
-Copy exactly the address it prints into your browser (it carries this session's access key; a clicked link would put the
-key on a command line other programs can read). Choose your owner password; on a new installation the
-[setup wizard](docs/user-guide/01-getting-started.md#the-setup-wizard) then finds your providers, helps set them up and
-offers a default team. Stop NEXUS with Ctrl+C.
+For a desktop icon, run `npm run desktop:install`. Stop NEXUS with Ctrl+C. Step by step:
+[user guide](docs/user-guide/01-getting-started.md#install-step-by-step). Problems: [troubleshooting](docs/troubleshooting.md).
 
-For an icon on the desktop and in the Start menu, run `npm run desktop:install` after you have chosen your password
-([desktop icon](docs/user-guide/01-getting-started.md#the-desktop-icon)). Then follow the
-[step-by-step guide](docs/user-guide/01-getting-started.md#install-step-by-step).
+![A plan waiting for your approval](docs/user-guide/images/plan-approval.png)
 
-![The delivery panel of accepted work](docs/user-guide/images/delivery.png)
+## What has been shown, and how
 
-## Qualification status
+Three different things can be meant by "it works". They are kept apart here.
 
-| Area | State |
-|---|---|
-| Workflow, approvals, pause, halt, recovery, step time limit | Works. Exercised by automated tests with scripted agents, and by the owner in supervised live runs |
-| One assignment across three providers | Done once and accepted by the owner: Codex as Architect (plan and final verification), Claude Code as Implementer and Ollama as Reviewer. Three steps were first refused (a wrong digest from Codex, a NEXUS defect, an unapproved tool) and each was corrected |
-| A supervised live assignment with delegated verification | Done once and accepted by the owner, in a supervised live assignment with twelve requirements (25 December 2026). The first candidate was accepted: all twelve requirements met, with no correction round. The Implementer, the Reviewer and the Architect each reported 42 passing tests; the Reviewer and the Architect ran the plan's registered verification commands themselves, under a delegation. Nothing needed correcting, so it exercised no automatic correction. The Architect's decisions on permission requests, the handling of refusals a provider's program lists, and the refusal of a review after the project folder changed are exercised by automated tests with scripted agents and are not claimed as qualified live; nor is anything claimed about the use the Architect made of NEXUS's record of the assignment |
-| Desktop icon, setup wizard with real providers, dialog windows | Checked and accepted by the owner on their own Windows desktop, in Google Chrome 134.0.6998.88 (Official Build), 64-bit, on Windows 11. After updating Chrome, the owner's short smoke check in 159.0.8154.113 (Official Build), 64-bit, passed |
-| Delivery instructions | Exercised with stand-ins only; no live model has written them |
-| Remote access and phone layout | Automated and emulated tests only; not tried on a real phone or remote device |
-| Windows AppContainer and Linux container backends | Built, **off**. Not used to hold a real provider |
-| Isolation strong enough for an untrusted AI agent | **Not there** |
-| Full test suite | Run twice with standard rights on one Windows 11 computer, at development commit `bda4768` (in the private history); later changes are to documents. Of 2,811 tests, the second run had 2,807 passed, 0 failed and 4 skipped for reasons of the computer or session. The first had **1 failure**, 2,806 passed and the same 4 skipped: a test that compares two clock readings was one millisecond out ([known limitations](#known-limitations)). The clean-folder run below is separate and older |
-| Publication copy in a clean folder | On an existing Windows 11 installation, **not a fresh Windows**, with a copy built from development commit `081f1bc`. With the browser set up: 2,616 passed, 0 failed, 4 skipped. The first run, before a browser was set up, had **2 failures and 1 cancelled test** ([known limitations](#known-limitations)). These test runs kept the rights of the window they were started from, which NEXUS counts as administrator rights, unlike the run above. Nothing later, code or documents, was run this way: the update of 25 December 2026 was not installed and tested in a clean folder |
-| Independent review (Review A) | Closed for Standard Mode. Deferred for Hardened Mode, with the isolation it would cover |
-| Independent security audit | None: no security firm has audited NEXUS |
+| Feature | Automated tests | Independent review | Seen with real models |
+|---|---|---|---|
+| Three-role workflow, approvals, correction rounds | Yes | Yes | Yes, small projects |
+| Persistent sessions, and resume after a restart | Yes | Yes | Yes: Claude Code and Codex, interrupted once on purpose |
+| Delegated permissions and registered verification | Yes | Yes | One assignment, which needed no correction |
+| Project storage, delivery, purge | Yes | Yes | On one internal drive. Second drive: creation and figures only. External drive: not tried |
+| Automatic correction and its convergence rules | Yes | Yes | Not claimed |
+| Ending an unfinished assignment | Yes | Yes | No |
+| Remote access and phone layout | Emulated | Yes | No real phone or remote device |
+| Isolation strong enough for an untrusted agent | **Not there** | | |
 
-**By its automated tests the pages have been checked in one browser only, by script and without a window.** On one Windows 11
-computer, Chrome for Testing 159 was driven through the owner's walk from the first password to the export, with simulated
-agents and invented data, in windows from 1366x860 down to 1366x480 and at emulated tablet (820x1180) and phone (390x844,
-320x568) sizes. The larger faults it showed were corrected, and only the corrected places were looked at again. Small ones
-remain: some controls are only about 20 pixels high; in a window 480 pixels high, and on a phone screen of 320x568, a waiting
-decision's **Approve** and **Reject** are below what is shown until scrolled to; and work kept from a cut-off run makes its
-project say it is waiting but is not listed under **Approvals**. No visible window, other browser, real phone or tablet, or
-screen reader has been tried by those tests, and keyboard use was looked at only in places; the owner's own check is in the
-table above. No browser or version is listed as supported.
+"Independent review" means review by an AI model that did not write the code, not a human security audit. "Seen with real
+models" means supervised runs on one Windows 11 computer: qualifications of particular behaviour, not proof that NEXUS is
+production-qualified. Details: [release notes](docs/release-notes.md).
 
-## Known limitations
+## Security, privacy and known limitations
 
-- A provider's program is not confined: it can read and change what your Windows account can, and use the network.
-- Codex's read-only sandbox can read your whole disk. That its `elevated` sandbox is what denies a write is not proven.
-- A delegation is not containment and not unrestricted unattended work: what it allows runs as your Windows account, the
-  plan's verification commands run the code the Implementer wrote outside any sandbox, and the limits on runs, time and
-  cost still stop an assignment and ask you.
-- The commands and paths a provider's own tools use are not recorded, so a requirement about what a role ran can stay
-  unverified. Marking agent-written text as untrusted is advice to a model: it cannot guarantee that injected text is
-  ignored.
-- Local models cannot run commands in a folder of your own. Blueprint documents cannot be asked for on demand.
-- Records are not tamper-proof against anyone who can change NEXUS's files, and redaction by pattern can miss.
-- Windows only. No installer, update mechanism or database migration.
-- **Intermittent test failures, cause unknown.** In one clean-folder run two deep-folder tests failed with `EPERM` while
-  building their folders, before reaching the code they test. A third was cancelled at its 60-second limit, almost
-  certainly while NEXUS's own removal code was running; that the removal is slow there cannot be ruled out. All three
-  passed in both later whole runs; one `EPERM` failure recurred once when its files were run again.
-- **An intermittent test failure, cause known.** A waiting permission prompt's two times are taken from two readings of
-  the clock, so they can be 45,001 ms apart where 45,000 is meant, and the test that compares them then fails. It happened
-  once in two whole runs. The prompt is still answered after the wait NEXUS keeps. It is not corrected.
+- **A provider's program is not confined.** It can read and change what your Windows account can, and use the network.
+- Codex's read-only sandbox can read your whole disk. Claude Code also reads instruction files from folders above your
+  project.
+- A delegation widens what runs without you. It confines nothing.
+- NEXUS has no telemetry. Your work leaves the computer through the providers you connect, under their terms.
+- Claude Code and Codex keep transcripts in your Windows profile. NEXUS and its purge do not remove them.
+- Records are not tamper-proof, and redaction by pattern can miss.
+- Windows only. No installer, no updater, no database migration between versions.
+- By the automated tests the pages have been checked in one browser only, by script and without a window. No visible window,
+  other browser, real phone or tablet, or screen reader has been tried by those tests; the owner has also used NEXUS on
+  their own desktop, in Google Chrome on Windows 11.
+- Small faults of the pages remain: some controls are only about 20 pixels high; on a phone screen of 320x568, a waiting
+  decision's **Approve** and **Reject** are below what is shown until scrolled to; and work kept from a cut-off run makes its
+  project say it is waiting but is not listed under **Approvals**.
+- Some automated tests fail intermittently ([release notes](docs/release-notes.md#known-limitations)).
 
-The full list: [security and limitations](docs/security.md).
+The full list: [security and limitations](docs/security.md) · [privacy](docs/privacy.md).
 
 ## Documentation
 
 - [User guide, illustrated](docs/user-guide/README.md)
-- [Architecture](docs/architecture.md) · [Security model and limitations](docs/security.md) · [Privacy](docs/privacy.md)
-- [Install](docs/install.md) · [Quick start](docs/quick-start.md) · [Remote access](docs/remote-access.md) · [Troubleshooting](docs/troubleshooting.md)
-- [Product overview](docs/overview.md) · [Providers](docs/providers.md) · [Evidence integrity](docs/integrity.md)
-- [Synthetic demonstration guide](docs/demo.md) · [Dependencies](docs/dependencies.md)
-- [Release notes](docs/release-notes.md) · [Release checklist](docs/release-checklist.md)
+- [Install](docs/install.md) · [Quick start](docs/quick-start.md) · [Troubleshooting](docs/troubleshooting.md) · [Remote access](docs/remote-access.md)
+- [Overview](docs/overview.md) · [Architecture](docs/architecture.md) · [Providers](docs/providers.md) · [Evidence integrity](docs/integrity.md)
+- [Release notes](docs/release-notes.md) · [Release checklist](docs/release-checklist.md) · [Dependencies](docs/dependencies.md) · [Demonstration](docs/demo.md)
 - [Contributing](CONTRIBUTING.md) · [Reporting a security problem](SECURITY.md)
-
-## Keywords
-
-AI coding agents · multi-agent software engineering · human-in-the-loop · AI code review · agent orchestration ·
-Claude Code · OpenAI Codex · Ollama · local LLM · self-hosted · local-first · approval workflow · Windows · Node.js ·
-TypeScript
 
 ## How it was made
 

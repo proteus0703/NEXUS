@@ -69,7 +69,7 @@ const ROWS: readonly ProviderRow[] = [
       "billing-source-visible": observed("NEXUS asked how it was signed in before each live run, and runs it only on a ChatGPT sign-in."),
       "installed-program": observed("the owner's installed program was run in a supervised qualification."),
       "nexus-adapter": observed("the adapter ran it in its read-only sandbox. A building run through it is not verified."),
-      "live-run": observed("run live as Architect only. Implementer and Reviewer are not verified."),
+      "live-run": observed("run live as Architect, Implementer and Reviewer, in supervised runs on small projects."),
     },
   },
   {

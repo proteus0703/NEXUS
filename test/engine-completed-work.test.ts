@@ -1,7 +1,7 @@
 // NEXUS-08: work that was finished when a run was cut off is on record, is never repeated by itself, and counts once.
 // Also: security events survive whatever cuts a run off, and what happened after a stop was asked for is on record.
 // SYNTHETIC agents and owner.
-import { test } from "node:test";
+import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import type { AgentAdapter, AgentRequest, AgentResponse } from "../src/agents.ts";
 import { openDb, type Db } from "../src/db.ts";
@@ -12,6 +12,10 @@ import { SYNTHETIC_AGENT, SYNTHETIC_OWNER, SyntheticAuthenticator } from "../tes
 import { AGENTS, fixedClock, REQS } from "../testkit/world.ts";
 import { codeOf } from "../testkit/helpers.ts";
 
+// A run still held when a test ends, a failing one included, is let go: its step timer would otherwise keep the file running.
+const holding: Array<{ release: () => void }> = [];
+afterEach(() => { for (const s of holding.splice(0)) s.release(); });
+
 /** An implementer that does its work when asked and returns it only when released. */
 function held(more: Partial<AgentResponse> = {}, during?: (req: AgentRequest, response: AgentResponse) => void) {
   const real = new SimulatedImplementer(AGENTS.implementer);
@@ -19,6 +23,7 @@ function held(more: Partial<AgentResponse> = {}, during?: (req: AgentRequest, re
   let begun!: () => void;
   const reset = () => { state.started = new Promise<void>((r) => { begun = r; }); };
   reset();
+  holding.push(state);
   const agent: AgentAdapter = {
     agentId: AGENTS.implementer, role: "implementer", kind: "simulated",
     run: async (req) => {
@@ -76,7 +81,7 @@ test("work finished when NEXUS stopped is kept, the owner is told, and taking it
   const [work] = next.completedWork("P-1", r.id);
   assert.deepEqual([work!.step, work!.usable, work!.turns], ["IMPLEMENTATION", true, 1]);
   const taken = next.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, work!.runId);
-  assert.equal(taken.state, "INDEPENDENT_REVIEW");
+  assert.equal(taken.state, "VERIFICATION_BRIEFING");
   assert.deepEqual(implementations(next, r.id).map((x) => [x.id, x.status, x.turns]), [[work!.runId, "completed", 1]]);
   assert.equal(taken.runCount, 2, "the plan's run and this one: the work counts once");
   assert.equal(next.history("P-1", r.id)!.candidates.at(-1)!.runId, work!.runId);
@@ -95,7 +100,7 @@ test("work told of just before NEXUS ended without stopping is kept", async () =
   assert.equal(next.get("P-1", r.id)!.state, "INTERRUPTED", "the kept work does not use the step's only attempt up");
   answer(next, "P-1", r.id);
   assert.equal(next.completedWork("P-1", r.id)[0]!.usable, true);
-  assert.equal(next.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, next.completedWork("P-1", r.id)[0]!.runId).state, "INDEPENDENT_REVIEW");
+  assert.equal(next.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, next.completedWork("P-1", r.id)[0]!.runId).state, "VERIFICATION_BRIEFING");
   h.state.release(); // so that the first process's run, never ended here, does not keep the test process
 });
 
@@ -149,7 +154,7 @@ test("work that finished as a halt landed is not repeated after the halt is clea
   assert.match((await r.engine.step("P-1", r.id)).deferred?.reason ?? "", /^COMPLETED_WORK_WAITING/);
   assert.equal(h.state.calls, 1);
   const [work] = r.engine.completedWork("P-1", r.id);
-  assert.equal(r.engine.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, work!.runId).state, "INDEPENDENT_REVIEW");
+  assert.equal(r.engine.takeCompletedWork(SYNTHETIC_OWNER, "P-1", r.id, work!.runId).state, "VERIFICATION_BRIEFING");
   assert.equal(implementations(r.engine, r.id).length, 1);
 });
 

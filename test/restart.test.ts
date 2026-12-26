@@ -89,7 +89,7 @@ test("crash mid-run: restart detects the interrupted run, does not relaunch it, 
   assert.equal(r2.engine.history("P-1", a.id)!.runs.filter((x) => x.step === "IMPLEMENTATION").length, 2, "interrupted attempt and the explicitly approved retry are both on record");
 });
 
-test("an interrupted step that has exhausted its attempts fails instead of looping", async () => {
+test("an interrupted step that has exhausted its attempts waits for the owner instead of failing", async () => {
   const path = dbPath();
   const r1 = rig({ path, config: { maxStepAttempts: 1 } });
   const a = r1.create();
@@ -99,8 +99,9 @@ test("an interrupted step that has exhausted its attempts fails instead of loopi
   const child = spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", "test/fixtures/crash-child.ts", path, "P-1", a.id], { encoding: "utf8" });
   assert.equal(child.status, 3);
   const r2 = rig({ path });
-  assert.equal(r2.engine.recover()[0]!.outcome, "failed");
-  assert.equal(r2.engine.get("P-1", a.id)!.state, "FAILED");
+  assert.equal(r2.engine.recover()[0]!.outcome, "interrupted");
+  assert.equal(r2.engine.get("P-1", a.id)!.state, "INTERRUPTED", "nothing runs until the owner answers");
+  assert.equal(r2.implementer.calls, 0);
 });
 
 test("scenario 6: decisions bound to an outdated candidate, request or requirements digest are rejected", async () => {

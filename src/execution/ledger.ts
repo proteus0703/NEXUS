@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS evidence(
   seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, project_id TEXT NOT NULL, run_id TEXT NOT NULL,
   kind TEXT NOT NULL, label TEXT NOT NULL, file TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS usage(record_id TEXT PRIMARY KEY, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS owned(root TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY(root, kind));
 CREATE TABLE IF NOT EXISTS opened(path TEXT PRIMARY KEY, project_id TEXT NOT NULL, instance TEXT NOT NULL, opened_at TEXT NOT NULL);
 `;
 
@@ -107,6 +108,18 @@ export class Ledger {
   folderClosed(path: string): void { this.#run("DELETE FROM opened WHERE path = ?", path); }
   openFolders(): Array<{ path: string; projectId: string; instance: string }> {
     return allRows(this.#db, "SELECT path, project_id AS projectId, instance FROM opened ORDER BY opened_at, path");
+  }
+
+  /** The folder NEXUS made in a project folder (execution/owned.ts). Kept by path: it outlives the project's registration. */
+  ownedFolder(root: string, kind: string): { name: string; token: string } | null {
+    return getRow<{ name: string; token: string }>(this.#db, "SELECT name, token FROM owned WHERE root = ? AND kind = ?", root.toLowerCase(), kind) ?? null;
+  }
+  setOwnedFolder(root: string, kind: string, name: string, token: string): void {
+    this.#run("INSERT OR REPLACE INTO owned(root, kind, name, token) VALUES(?, ?, ?, ?)", root.toLowerCase(), kind, name, token);
+  }
+  /** Whether any record names this run. */
+  knowsRun(runId: string): boolean {
+    return getRow<{ n: number }>(this.#db, "SELECT 1 AS n FROM records WHERE lower(run_id) = ? LIMIT 1", runId.toLowerCase()) !== undefined;
   }
 
   restriction(projectId: string, role: Role): Partial<RolePermissions> {

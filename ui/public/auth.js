@@ -38,6 +38,8 @@ export const ACTION_LABELS = Object.freeze({
   "credential.change": "Store or delete a provider credential",
   "evidence.export": "Export an evidence package", "workspace.resolve": "Keep a mixed workspace on a branch", "cost.reconcile": "Record what an unreported cost was",
   "delegation.grant": "Let agents run commands while you are away",
+  "files.delete": "Delete files from a project folder",
+  "files.cleanup-authority": "Change which generated files NEXUS may delete by itself",
 });
 
 const SIGNED_OUT = new Set(["SIGN_IN_REQUIRED", "SESSION_EXPIRED", "DEVICE_REQUIRED"]);

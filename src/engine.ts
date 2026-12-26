@@ -3,21 +3,24 @@ import { assignmentText, isAssignmentRequirement } from "./requirements.ts";
 import { randomBytes } from "node:crypto";
 import type { Db } from "./db.ts";
 import { allRows, getRow, withTransaction } from "./db.ts";
-import type { DocumentTypes, Evidence, CorrectionRequest, ImplementationReport, ReviewRequest, VerificationResult } from "./documents.ts";
+import type { DocumentTypes, Evidence, ContinuationRequest, CorrectionRequest, ImplementationReport, ReviewRequest, VerificationResult } from "./documents.ts";
 import { NexusError } from "./errors.ts";
 import { digestOf } from "./digest.ts";
 import { ProjectRegistry, evidenceFiles, isInsideBoundary, isWithinAllowed, type Project, type ProjectConfig, type Requirement, type Snapshot } from "./registry.ts";
 import {
   applyTransition, createAssignment, rebindAssignment, retitleAssignment, getAssignment, listAssignments, listTransitions, patchAssignment,
-  type Actor, type AgentBindings, type Assignment,
+  type Actor, type AgentBindings, type Assignment, type Assurance,
 } from "./assignments.ts";
 import { ApprovalBroker, type OwnerAuthenticator } from "./approvals.ts";
 import { validate, type SchemaError, type SchemaName } from "./schemas.ts";
-import { addToDelegation, classify, currentDelegation, decide, FORM_NAMES, offeredToOwner, permissions, recordPermission, workspaceOfAssignment, type PermissionRecord, type Places } from "./delegation.ts";
+import { addToDelegation, classify, currentDelegation, revokeDelegation, decide, FORM_NAMES, offeredToOwner, permissions, recordPermission, workspaceOfAssignment, type PermissionRecord, type Places } from "./delegation.ts";
 import { redact } from "./redact.ts";
-import { assessmentRecord, type RunEvidence } from "./record.ts";
+import { bounded, effectivePolicy, parsePolicyChange, policyKey, policySet, recorded, type ExecutionPolicy } from "./policy.ts";
+import { activityKey, assessmentRecord, removedKey, type RunEvidence } from "./record.ts";
+import { handover, placeless } from "./handover.ts";
+import { artifactFolder, artifactsKey } from "./runner/artifacts.ts";
 import { isAgentStep, isTerminal, nextState, type AgentStep, type Event, type State } from "./workflow.ts";
-import type { AgentAdapter, AgentContext, AgentRequest, AgentResponse, Role, RunRecorder } from "./agents.ts";
+import { RUN_LIMITS, type AgentAdapter, type AgentContext, type AgentRequest, type AgentResponse, type Role, type RunLimit, type RunRecorder } from "./agents.ts";
 import {
   describeStepTime, maxStepMs, parseStepTimeChange, STEP_TIME_MAX_KEY, STEP_TIME_ROLES, stepTime, stepTimeKey, stepTimes,
   stepTimeValue, type StepTime, type StepTimes,
@@ -30,7 +33,7 @@ const rejected = (code: string, path: string, message: string, security?: string
 /** An adapter response is untrusted: it must carry a known status and an integer turn count of at least 0. */
 function parseResponse(raw: unknown): AgentResponse | null {
   if (!isRecord(raw)) return null;
-  const { status, turns, output, reason, security, changed, unattempted } = raw;
+  const { status, turns, output, reason, security, changed, unattempted, limit, workspaceState } = raw;
   if (status !== "completed" && status !== "blocked" && status !== "failed") return null;
   if (typeof turns !== "number" || !Number.isInteger(turns) || turns < 0) return null;
   if (changed !== undefined && !(Array.isArray(changed) && changed.every((p) => typeof p === "string"))) return null;
@@ -41,13 +44,15 @@ function parseResponse(raw: unknown): AgentResponse | null {
     security: typeof security === "string" && PROVIDER_VIOLATION.test(security) ? security : undefined,
     changed: changed as string[] | undefined,
     unattempted: nothingDone,
+    ...(typeof workspaceState === "string" ? { workspaceState } : {}),
+    ...(status !== "completed" && RUN_LIMITS.includes(limit as RunLimit) ? { limit: limit as RunLimit } : {}),
   };
 }
 
 const ENGINE: Actor = { kind: "engine", id: "engine" };
 const TIMEOUT = Symbol("timeout");
 /** Agent-supplied text is untrusted: bound it and fall back to a fixed message when it is not usable text. */
-const reasonText = (v: unknown, fallback: string): string => (typeof v === "string" && v.trim() !== "" ? v.trim().slice(0, 500) : fallback);
+const reasonText = (v: unknown, fallback: string): string => (typeof v === "string" && v.trim() !== "" ? v.trim() : fallback);
 
 export interface RecoveryRecord { projectId: string; assignmentId: string; runId: string; outcome: "interrupted" | "failed" | "awaiting-owner-decision" | "left-suspended" }
 /** What Engine.autoRecover did. `retried`: a provider program that could not be started is being tried again. */
@@ -79,6 +84,10 @@ export interface EngineHooks {
   admit?(request: RunRequest): Admission;
   /** What a provider's own record holds of an assignment's runs, for the assessing Architect. */
   evidence?(projectId: string, assignmentId: string): RunEvidence[];
+  /** Where the project's folder really is, so that it can be left out of what is handed on. */
+  folderOf?(projectId: string): string | null;
+  /** Files outside the plan that the assignment's runs made and that are still there. */
+  leftovers?(projectId: string, assignmentId: string): Array<{ path: string; sha256: string }>;
   runPrepared?(info: RunInfo): void;
   /** Whether a provider's own record says this run completed: asked about a run that an earlier process left unfinished. */
   finished?(runId: string): boolean;
@@ -99,6 +108,8 @@ export interface EngineHooks {
 }
 /** Work that was finished when its run was cut off, and waits for the owner. `why` says why it cannot be used. */
 export interface CompletedWork {
+  /** Taking it reopens the blocked assignment: nothing has to be approved first. */
+  reopens?: boolean;
   runId: string; step: AgentStep; at: string; turns: number | null; usable: boolean; why?: string;
   /** Set for an answer that was refused and that the judgement as it is now accepts: what it was refused for. */
   refused?: string;
@@ -112,6 +123,51 @@ const STOPS_KEY = (projectId: string | null) => (projectId === null ? "stop_gene
 const HALT_KEY = (projectId: string) => `project_halt:${projectId}`;
 const PAUSE_KEY = (projectId: string) => `project_pause:${projectId}`;
 /** The finished answer of a run that was not taken, and the fact of finished work whose answer was not read. */
+/** A run that does not count against its step's attempts: it was ended at a turn limit, or it was the Architect's look at one. */
+const CONTINUED_KEY = (runId: string) => `run_continued:${runId}`;
+/** What is carried from a run a limit ended to the next run of the same step. */
+const CONTINUATION_KEY = (projectId: string, assignmentId: string) => `continuation:${projectId}/${assignmentId}`;
+/** A finished run adopted after a limit ended its assignment: its own record is left as it was. */
+const ADOPTED_KEY = (runId: string) => `run_adopted:${runId}`;
+interface Continuation { step: "IMPLEMENTATION" | "CORRECTION" | AgentStep; cycle: number; reason: string; files: string[]; stalls: number; count: number; since: number; guidance?: string;
+  /** Folder states and files already seen in this step, the Architect's looks at it, and an earlier run's own report. */
+  states?: string[]; seen?: string[]; reviews?: number; report?: string }
+/** Consecutive runs without a changed file before the Architect looks, and before the owner is asked. */
+const STALLS_FOR_ARCHITECT = 2, STALLS_FOR_OWNER = 3, CONTINUATIONS_PER_REVIEW = 3, READING_STALLS_FOR_OWNER = 2;
+/** The same requirements rejected on this many candidates running is no progress. */
+const SAME_REJECTIONS = 3;
+/** What an earlier version did to a finished run whose turns passed the project's number. */
+const TURN_BOUND_ERROR = "turn bound exceeded";
+/** How a run is refused for changes outside the plan's paths. */
+/** Why a review's requirement checks cannot be taken with the rest of it, or null. */
+function reviewChecks(o: DocumentTypes["reviewFindings"], required: ReadonlySet<string>): string | null {
+  if (!o.checks) return "the review gives no checks: one entry is needed for every requirement, with met, unmet or unverified";
+  const seen = new Map<string, string>();
+  for (const k of o.checks) {
+    if (seen.has(k.requirementId)) return `more than one check for requirement ${k.requirementId}`;
+    if (!required.has(k.requirementId)) return `a check names ${k.requirementId}, which is no requirement of this assignment`;
+    seen.set(k.requirementId, k.result);
+  }
+  const missing = [...required].filter((r) => !seen.has(r));
+  if (missing.length > 0) return `no check for requirement ${missing.join(", ")}`;
+  const blocking = new Set(o.findings.filter((f) => f.severity === "blocking").flatMap((f) => f.requirementIds));
+  for (const [requirement, result] of seen) {
+    if (result === "unmet" && o.verdict === "pass") return `the verdict is pass, but ${requirement} is checked as unmet`;
+    if (result === "unmet" && !blocking.has(requirement)) return `${requirement} is checked as unmet, but no blocking finding names it`;
+    if (result === "met" && blocking.has(requirement)) return `${requirement} is checked as met, but a blocking finding names it`;
+  }
+  return null;
+}
+const OUTSIDE_ERROR = "the workspace holds changes outside the authorised paths";
+const blockedWork = (error: string | undefined): boolean => error?.startsWith(TURN_BOUND_ERROR) === true || error?.startsWith(OUTSIDE_ERROR) === true
+  // Refused only for a length ceiling NEXUS no longer has.
+  || error?.startsWith("LENGTH@") === true;
+/** An answer that was recorded and never judged on its merits: it may be judged now. */
+const unjudged = (r: { status: string; error: string | null }): boolean => r.status === "invalid" || (r.status === "failed" && r.error?.startsWith(TURN_BOUND_ERROR) === true);
+/** The owner's own act that lets a step run although its attempts are used. */
+const OWNER_RETRIES = ["UNBLOCK_RETRY", "RECOVER_RETRY", "RECOVERY_ACKNOWLEDGED"];
+/** The Architect's looks at one unfinished step before the owner is asked whether it is getting anywhere. */
+const REVIEWS_BEFORE_OWNER = 3;
 const RESULT_KEY = (runId: string) => `run_result:${runId}`;
 const SPENT_KEY = (runId: string) => `run_spent:${runId}`;
 /** The owner chose to run a step again rather than use this run's work. */
@@ -164,10 +220,29 @@ interface Prepared extends RunIdentity { baseSeq: number; req: AgentRequest; ada
 
 const ROLE_OF: Record<AgentStep, Role> = {
   ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer",
-  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect",
+  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect", CONTINUATION_DECISION: "architect", VERIFICATION_BRIEFING: "architect",
 };
-/** Decisions between runs in one correction cycle; past it, what still waits goes to the owner. */
-const MAX_CONSULTATIONS = 2;
+/** The Architect's instructions for the review of a candidate, and for the correction of one. */
+const BRIEF_KEY = (projectId: string, candidateId: string) => `review_brief:${projectId}/${candidateId}`;
+const INSTRUCTED_KEY = (projectId: string, candidateId: string) => `correction_instructions:${projectId}/${candidateId}`;
+/** An answer waiting to be repaired by its author, and the faults already put back to it at this step. */
+const REPAIR_KEY = (projectId: string, id: string) => `repair:${projectId}/${id}`;
+interface Repair { step: AgentStep; cycle: number; seen: string[]; last?: string[]; count?: number; errors: string; answer: string }
+/**
+ * What is wrong, without the words that change from one answer to the next: positions in lists, the names an agent made up for its own
+ * tasks and findings, and whatever it wrote that the message quotes back.
+ */
+function faultKind(e: { code: string; path: string; message: string }): string {
+  const parts = (e.path || "$").split(".");
+  // `tasks.<id>` and `findings.<id>` name a thing by what its author called it.
+  const where = (parts[0] === "tasks" || parts[0] === "findings") && parts.length > 1 && !/^\d+$/.test(parts[1]!) ? parts[0] : parts.findLast((p) => !/^\d+$/.test(p)) ?? "$";
+  const what = e.message.replace(/"[^"]*"/g, "*").replace(/\b(requirement|path|file|findings?) [^\s,;:]+/gi, "$1 *").replace(/^\S+(?= is checked)/, "*").replace(/:.*$/s, "").replace(/\S*\d\S*/g, "*").replace(/\*([, ]+\*)+/g, "*");
+  return `${e.code}@${where}: ${what}`;
+}
+/** Refusals that are about what was done or claimed, not about how it was written. */
+const NOT_A_FORMAT_FAULT = ["BOUNDARY_VIOLATION", "INDEPENDENCE", "INTERNAL", "SELF_APPROVAL_ATTEMPT"];
+/** Decisions in a row that allowed nothing: after this many, what still waits goes to the owner. */
+const EMPTY_CONSULTATIONS = 2;
 const DELEGATED = "DELEGATED-";
 /** An assessment run that ended in a question rather than a verdict to act on: not an attempt, so that running it again is always real. */
 const UNVERIFIED_KEY = (runId: string) => `run_unverified:${runId}`;
@@ -211,6 +286,8 @@ export class Engine {
   #hooks: EngineHooks;
   /** The run whose refused answer is being judged again, while that is done: its end time is not written anew. */
   #rejudging: string | null = null;
+  /** The adopted run whose record stays as it is while its answer is applied. */
+  #adopting: string | null = null;
 
   /**
    * The Implementer's provider as it is now, for judging what a delegation still covers (delegation.ts): set where providers are.
@@ -265,7 +342,7 @@ export class Engine {
     }
     return withTransaction(this.#db, () => {
       const snapshot = given ?? this.registry.freezeRequirements(projectId, [...this.registry.projectRequirements(projectId), ...own]);
-      const made = createAssignment(this.#db, this.#now, { projectId, snapshot, title: input.title, agents: input.agents, maxCorrectionCycles: project.config.maxCorrectionCycles });
+      const made = createAssignment(this.#db, this.#now, { projectId, snapshot, title: input.title, agents: input.agents, maxCorrectionCycles: (effectivePolicy(this.#db, project).maxCorrectionCycles ?? 0) });
       this.#setMeta(DELIVERY_KEY(projectId, made.id), true);
       return made;
     });
@@ -362,8 +439,11 @@ export class Engine {
     const project = this.registry.requireProject(projectId);
     const step = a.state;
     const attempts = this.#attempts(a, step);
-    if (a.runCount >= project.config.maxAgentRuns) return { ran: false, assignment: this.#terminate(a, "agent run bound reached") };
-    if (attempts >= project.config.maxStepAttempts) return { ran: false, assignment: this.#terminate(a, `step attempt bound reached for ${step}`) };
+    const policy = effectivePolicy(this.#db, project);
+    // Neither ends anything: the work waits where it is until the owner raises the limit.
+    const held = (reason: string): StepResult => ({ ran: false, deferred: { reason, retryable: false }, assignment: a });
+    const limited = this.#limitReason(a, step, attempts, policy);
+    if (limited !== null) return held(limited);
 
     const admission = this.#hooks.admit?.({ projectId, assignmentId: id, role: ROLE_OF[step], step });
     if (admission && !admission.ok) return { ran: false, deferred: { reason: admission.reason, retryable: admission.retryable }, assignment: a };
@@ -401,8 +481,48 @@ export class Engine {
     if (this.#working.has(key)) return { reason: STOPPED_RUN, retryable: true, fix: null };
     const kept = this.#keptWorkReason(projectId, id);
     if (kept !== null) return { reason: kept, retryable: false, fix: { open: null, how: "Choose what to do with the finished work, shown with this assignment." } };
+    const limited = this.#limitReason(a, a.state, this.#attempts(a, a.state), effectivePolicy(this.#db, this.registry.requireProject(projectId)));
+    if (limited !== null) return { reason: limited, retryable: false, fix: null };
     const admission = this.#hooks.admit?.({ projectId, assignmentId: id, role: ROLE_OF[a.state], step: a.state });
     return admission && !admission.ok ? { reason: admission.reason, retryable: admission.retryable, fix: admission.fix ?? null } : null;
+  }
+
+  /** The limit of the project's execution policy that keeps this step from being run, or null. */
+  #limitReason(a: Assignment, step: AgentStep, attempts: number, policy: ReturnType<typeof effectivePolicy>): string | null {
+    if (a.runCount >= bounded(policy.maxAgentRuns)) return `the agent run limit of ${policy.maxAgentRuns} for this assignment is reached. Raise it in this project's execution limits, then continue.`;
+    if (attempts >= bounded(policy.maxStepAttempts) && !this.#ownerAllowed(a)) return `all ${policy.maxStepAttempts} attempts at ${step} are used. Raise the attempts in this project's execution limits, then continue.`;
+    return null;
+  }
+
+  /** Why the owner cannot end this assignment unfinished, or null (LQ-2). One that is asked about is answered with Reject instead. */
+  abandonRefusal(projectId: string, id: string): NexusError | null {
+    const a = this.#require(projectId, id);
+    const key = `${projectId}/${id}`;
+    if (isTerminal(a.state)) return new NexusError("ASSIGNMENT_ENDED", "this assignment has already ended");
+    if (this.#inflight.has(key) || this.#working.has(key) || this.#db.prepare("SELECT 1 FROM agent_runs WHERE project_id=? AND assignment_id=? AND status='running'").get(projectId, id)) {
+      return new NexusError("RUN_IN_FLIGHT", "a run of this assignment is under way: wait for it to end");
+    }
+    if (a.interruptedRunId !== null || (a.state !== "PAUSED" && a.state !== "HALTED" && this.approvals.openRequest(projectId, id))) {
+      return new NexusError("DECISION_OPEN", "a decision is waiting for this assignment: answer it with Approve or Reject");
+    }
+    if (a.state === "PAUSED" || a.state === "BLOCKED" || this.heldReason(projectId, id)?.retryable === false) return null;
+    return new NexusError("NOT_ENDABLE", "only a paused or blocked assignment is ended this way: pause it first (clear a halt before that)");
+  }
+
+  /**
+   * Ends an unfinished assignment for good (LQ-2): a rejection, under the same password and recorded as a decision. Nothing
+   * is run, and no file, candidate or record is removed. A question that could not be answered while it was paused is withdrawn.
+   */
+  abandon(credential: unknown, projectId: string, id: string): Assignment {
+    return this.approvals.ownerChoice(credential, { phase: "assignment ended unfinished", projectId, assignmentId: id, claimed: { assignmentId: id, verdict: "reject" }, stepUp: "assignment.reject" }, (owner) => {
+      const refused = this.abandonRefusal(projectId, id);
+      if (refused) throw refused;
+      return withTransaction(this.#db, () => {
+        const open = this.approvals.openRequest(projectId, id);
+        if (open) this.approvals.supersede(open.id);
+        return applyTransition(this.#db, this.#now, { projectId, assignmentId: id, event: "OWNER_ABANDONED", actor: { kind: "owner", id: owner.id, assurance: owner.assurance as Assurance } });
+      });
+    });
   }
 
   /** Told when the program of a run that was asked to stop has ended: what waited for it can be offered again. */
@@ -593,7 +713,9 @@ export class Engine {
       return kept ? [{ runId: r.id, step, at: kept.at, turns: kept.response.turns, usable: true }]
         : [{ runId: r.id, step, at: spent!.at, turns: spent!.turns, usable: false, why: UNREAD }];
     });
-    return cutOff.length > 0 ? cutOff : this.#refusedWork(a, at, fresh);
+    if (cutOff.length > 0) return cutOff;
+    // Work a limit or a since-removed file blocked is taken from the blocked assignment itself: taking it is the step back.
+    return this.#refusedWork(a, at, fresh).map((w) => (a.state === "BLOCKED" && a.retryState === w.step && blockedWork(w.refused) ? { ...w, reopens: true } : w));
   }
   /**
    * The newest run of the step, when its answer was refused and the judgement as it is now accepts that same answer (the
@@ -612,19 +734,31 @@ export class Engine {
     const since = this.#revisedAfter(a.projectId, a.id);
     if (ROLE_OF[step] === "implementer") {
       const last = getRow<RunRow>(this.#db, "SELECT * FROM agent_runs WHERE project_id=? AND assignment_id=? AND step=? AND cycle=? AND rowid>? ORDER BY started_at DESC, rowid DESC LIMIT 1", a.projectId, a.id, step, a.correctionCycle, since);
-      if (!last || last.status !== "invalid" || last.error?.startsWith("the workspace holds changes outside")) return [];
-      const outside = allRows<{ detail_json: string }>(this.#db, "SELECT detail_json FROM security_events WHERE project_id=? AND assignment_id=?", a.projectId, a.id)
+      if (!last || !unjudged(last)) return [];
+      // Changes outside the plan stand against a run unless every one of them was a generated file the owner has since had removed.
+      const cleared = this.#clearedRun(a, last.id);
+      if (last.error?.startsWith(OUTSIDE_ERROR) && !cleared) return [];
+      const outside = !cleared && allRows<{ detail_json: string }>(this.#db, "SELECT detail_json FROM security_events WHERE project_id=? AND assignment_id=?", a.projectId, a.id)
         .some((e) => { try { const d = JSON.parse(e.detail_json) as { runId?: unknown; paths?: unknown }; return d.runId === last.id && d.paths !== undefined; } catch { return true; } });
       if (outside || this.#hooks.leftAsItWas?.({ projectId: a.projectId, runId: last.id }, fresh) !== true) return [];
     }
     const r = getRow<RunRow>(this.#db, "SELECT * FROM agent_runs WHERE project_id=? AND assignment_id=? AND step=? AND cycle=? AND rowid>? ORDER BY started_at DESC, rowid DESC LIMIT 1", a.projectId, a.id, step, a.correctionCycle, since);
-    if (!r || r.status !== "invalid" || this.#getMeta(DECLINED_KEY(r.id))) return [];
+    if (!r || !unjudged(r) || this.#getMeta(DECLINED_KEY(r.id)) || this.#getMeta(ADOPTED_KEY(r.id))) return [];
     const answer = refusedAnswer(r);
     const project = this.registry.getProject(a.projectId);
     if (!answer || !project) return [];
     const run = { runId: r.id, sessionId: r.session_id, projectId: a.projectId, assignmentId: a.id, role: ROLE_OF[step], step, attempt: r.attempt };
     if (!this.#accept(a, project, run, answer.output).ok) return [];
     return [{ runId: r.id, step, at: r.ended_at ?? r.started_at, turns: r.turns, usable: true, refused: r.error ?? "its answer was refused" }];
+  }
+  /** Nothing is outside the plan now, and everything this run was held for is among the files the owner had removed. */
+  #clearedRun(a: Assignment, runId: string): boolean {
+    const record = this.#getMeta<{ outside: Record<string, unknown> }>(`prov_changes:${a.projectId}/${a.id}`);
+    if (!record || Object.keys(record.outside).length > 0) return false;
+    const removed = new Set((this.#getMeta<Array<{ path: string }>>(removedKey(a.projectId, a.id)) ?? []).map((f) => f.path));
+    const events = allRows<{ detail_json: string }>(this.#db, "SELECT detail_json FROM security_events WHERE project_id=? AND assignment_id=?", a.projectId, a.id)
+      .map((e) => JSON.parse(e.detail_json) as { runId?: string; paths?: string[]; count?: number }).filter((d) => d.runId === runId && d.paths !== undefined);
+    return events.length > 0 && events.every((d) => d.count === d.paths!.length && d.paths!.every((p) => removed.has(p)));
   }
   /** Takes the kept answer as that run's: it is judged exactly as it would have been, and nothing is run again. */
   takeCompletedWork(credential: unknown, projectId: string, id: string, runId: string): Assignment {
@@ -638,17 +772,38 @@ export class Engine {
       const kept = again ? { response: again } : this.#getMeta<{ response: AgentResponse }>(RESULT_KEY(runId));
       const unusable = (why: string) => new NexusError("COMPLETED_WORK_UNUSABLE", why);
       if (!work || !kept) throw unusable(work?.why ?? "there is no such finished work waiting");
-      if (a.state !== work.step) throw unusable(`the assignment is ${a.state}: resume it to ${work.step} first`);
+      const reopened = work.reopens === true;
+      // From a blocked assignment, taking the work is itself the step back to where that work belongs.
+      const enter = (): Assignment => {
+        if (!reopened) return a;
+        const open = this.approvals.openRequest(projectId, id);
+        if (open) this.approvals.supersede(open.id);
+        const owner = this.#owner(credential, "takeCompletedWork", projectId, id);
+        return applyTransition(this.#db, this.#now, { projectId, assignmentId: id, event: "FINISHED_WORK_ADOPTED", actor: owner, reason: `adopted the finished work of run ${runId}, which had ended: ${work.refused}. No new run was made.` });
+      };
+      if (a.state !== work.step && !reopened) throw unusable(`the assignment is ${a.state}: resume it to ${work.step} first`);
       if (this.#db.prepare("SELECT 1 FROM agent_runs WHERE project_id=? AND assignment_id=? AND status='running'").get(projectId, id)) throw unusable("a run of this assignment has not ended");
       const row = getRow<RunRow>(this.#db, "SELECT * FROM agent_runs WHERE id=?", runId)!;
       const role = ROLE_OF[work.step];
       const run = { runId, sessionId: row.session_id, projectId, assignmentId: id, role, step: work.step, attempt: row.attempt };
       // The run's record is about to say "completed": what it was refused for first stays on record beside it.
       if (work.refused === undefined) return this.#apply(a, this.registry.requireProject(projectId), run, kept.response);
+      // A run a limit ended, or one refused for changes outside the plan, is history: it is used without being rewritten.
+      if (blockedWork(stored!.error ?? undefined)) {
+        return withTransaction(this.#db, () => {
+          this.#setMeta(ADOPTED_KEY(runId), { at: this.#now(), refused: work.refused });
+          const at = enter();
+          this.#adopting = runId;
+          try { return this.#apply(at, this.registry.requireProject(projectId), run, kept.response); } finally { this.#adopting = null; }
+        });
+      }
       // `at`: when it was judged again. `endedAt`: when the run itself ended, which its own record keeps as well.
-      this.#setMeta(REJUDGED_KEY(runId), { refused: work.refused, at: this.#now(), endedAt: row.ended_at });
-      this.#rejudging = runId;
-      try { return this.#apply(a, this.registry.requireProject(projectId), run, kept.response); } finally { this.#rejudging = null; }
+      return withTransaction(this.#db, () => {
+        this.#setMeta(REJUDGED_KEY(runId), { refused: work.refused, at: this.#now(), endedAt: row.ended_at });
+        const at = enter();
+        this.#rejudging = runId;
+        try { return this.#apply(at, this.registry.requireProject(projectId), run, kept.response); } finally { this.#rejudging = null; }
+      });
     });
   }
   /** The step may run again although finished work exists. It may be charged again, so only the owner says so. */
@@ -660,13 +815,106 @@ export class Engine {
     });
   }
 
+  // ---- execution limits -----------------------------------------------------------------------------------
+  /** Read-only: the limits in force for a project. */
+  /** The folders generated files may be removed from after a run (runner/artifacts.ts). None unless the owner sets them. */
+  artifactFolders(projectId: string): string[] { return this.#getMeta<string[]>(artifactsKey(projectId)) ?? []; }
+  setArtifactFolders(credential: unknown, projectId: string, folders: unknown): string[] {
+    this.#owner(credential, "setArtifactFolders", projectId);
+    this.registry.requireProject(projectId);
+    if (!Array.isArray(folders) || folders.length > 10) throw new NexusError("INVALID_INPUT", "give a list of at most 10 folders");
+    const next = [...new Set(folders.map(artifactFolder))];
+    this.#setMeta(artifactsKey(projectId), next);
+    return next;
+  }
+  /** What is kept of the tools of an assignment's provider runs, of that project and assignment only. */
+  runActivity(projectId: string, id: string): unknown[] {
+    return allRows<{ id: string }>(this.#db, "SELECT id FROM agent_runs WHERE project_id=? AND assignment_id=? ORDER BY rowid", projectId, id)
+      .flatMap((r) => this.#getMeta<unknown>(activityKey(r.id)) ?? []);
+  }
+
+  /** What the owner may have removed now: only where the assignment waits. */
+  leftovers(projectId: string, id: string): Array<{ path: string; sha256: string }> {
+    const state = this.#require(projectId, id).state;
+    return state === "BLOCKED" || state === "PAUSED" ? this.#hooks.leftovers?.(projectId, id) ?? [] : [];
+  }
+
+  executionPolicy(projectId: string): ExecutionPolicy { return effectivePolicy(this.#db, this.registry.requireProject(projectId)); }
+  /** Owner only. Applies from the next run; a changed correction limit applies to the project's open assignments too. */
+  setExecutionPolicy(credential: unknown, projectId: string, change: unknown): ExecutionPolicy {
+    this.#owner(credential, "setExecutionPolicy", projectId);
+    const project = this.registry.requireProject(projectId);
+    const wanted = parsePolicyChange(change);
+    return withTransaction(this.#db, () => {
+      const next: Record<string, number | null> = { ...policySet(this.#db, projectId) };
+      for (const [key, value] of Object.entries(wanted)) {
+        if (value === "default") delete next[key];
+        else next[key] = value;
+      }
+      this.#setMeta(policyKey(projectId), next);
+      const now = effectivePolicy(this.#db, project);
+      if (Object.hasOwn(wanted, "maxCorrectionCycles")) {
+        for (const { id } of allRows<{ id: string }>(this.#db, "SELECT id FROM assignments WHERE project_id=?", projectId)) {
+          if (now.maxCorrectionCycles !== null && !isTerminal(this.#require(projectId, id).state)) patchAssignment(this.#db, this.#now, projectId, id, { maxCorrectionCycles: now.maxCorrectionCycles });
+        }
+      }
+      return now;
+    });
+  }
+
+  /** An assignment an execution limit ended, which the owner may reopen at the step it was at. */
+  recoverable(projectId: string, id: string): boolean { return this.#recoveryStep(projectId, id) !== null; }
+  #recoveryStep(projectId: string, id: string): AgentStep | null {
+    const a = getAssignment(this.#db, projectId, id);
+    if (!a || a.state !== "FAILED") return null;
+    const last = getRow<{ event: string }>(this.#db, "SELECT event FROM transitions WHERE project_id=? AND assignment_id=? ORDER BY seq DESC LIMIT 1", projectId, id);
+    if (last?.event !== "BOUND_EXCEEDED") return null;
+    const run = getRow<{ step: string }>(this.#db, "SELECT step FROM agent_runs WHERE project_id=? AND assignment_id=? AND status<>'discarded' ORDER BY rowid DESC LIMIT 1", projectId, id);
+    return run && isAgentStep(run.step as State) ? (run.step as AgentStep) : null;
+  }
+  /**
+   * Reopens it at the step the limit ended, and waits: nothing runs until the owner takes the finished work or approves going on. What
+   * was delegated before it ended does not come back (XL-7). Nothing on record is changed.
+   */
+  recoverFromLimit(credential: unknown, projectId: string, id: string): Assignment {
+    const actor = this.#owner(credential, "recoverFromLimit", projectId, id);
+    this.#assertNotHalted();
+    this.#assertProjectRunnable(projectId);
+    return withTransaction(this.#db, () => {
+      const step = this.#recoveryStep(projectId, id);
+      if (step === null) throw new NexusError("ILLEGAL_TRANSITION", "only an assignment that an execution limit ended can be reopened");
+      revokeDelegation(this.#db, projectId, id);
+      const last = getRow<RunRow>(this.#db, "SELECT * FROM agent_runs WHERE project_id=? AND assignment_id=? AND step=? AND status<>'discarded' ORDER BY rowid DESC LIMIT 1", projectId, id, step)!;
+      const report = refusedAnswer(last)?.output as Partial<ImplementationReport> | undefined;
+      const before = this.#require(projectId, id);
+      this.#setMeta(CONTINUATION_KEY(projectId, id), {
+        step, cycle: before.correctionCycle, reason: "an execution limit ended the assignment after an earlier run of this step",
+        files: (Array.isArray(report?.changes) ? report.changes : []).map((c) => redact(String(c.path))), stalls: 0, count: 0, since: 0,
+        ...(typeof report?.summary === "string" ? { report: redact(report.summary) } : {}),
+      } satisfies Continuation);
+      const why = "reopened by the owner after an execution limit ended it";
+      const a = applyTransition(this.#db, this.#now, { projectId, assignmentId: id, event: "LIMIT_RECOVERED", actor, retryState: step, blockReason: why, reason: why });
+      const [work] = this.completedWork(projectId, id, true);
+      const summary = work?.usable
+        ? `Reopened. Run ${work.runId} had finished its work, which can be used as it is: choose "Use the finished work". No new run is needed.`
+        : `Reopened. The earlier work cannot be used as it is (the folder or the run's record does not allow it). Approve to continue ${step}: the run is told what the earlier one reported.`;
+      this.approvals.createRequest({ projectId, assignmentId: id, kind: "INTERVENTION", requestedDecision: "retry_step", summary, evidence: [{ kind: "log", ref: `run:${last.id}` }] });
+      return a;
+    });
+  }
+
+  #provenance(runId: string): { provenance?: string } {
+    const adopted = this.#getMeta<{ at: string; refused: string }>(ADOPTED_KEY(runId));
+    return adopted ? { provenance: `The candidate is the finished report of run ${runId}, adopted by the owner on ${adopted.at} without a new implementation run. That run stays on record as failed: ${adopted.refused}. Judge the work itself.` } : {};
+  }
+
   // ---- time limits ----------------------------------------------------------------------------------------
   /** Read-only: how long a step of each role of a project may run, and the installation's maximum. */
   timeLimits(projectId: string): { maxMs: number; projectMs: number; set: StepTimes; roles: Record<Role, StepTime> } {
     const project = this.registry.requireProject(projectId);
     const set = stepTimes(this.#db, projectId);
     const roles = Object.fromEntries(STEP_TIME_ROLES.map((role) => [role, stepTime(this.#db, project, role)])) as Record<Role, StepTime>;
-    return { maxMs: maxStepMs(this.#db), projectMs: set.project ?? project.config.runTimeoutMs, set, roles };
+    return { maxMs: maxStepMs(this.#db), projectMs: set.project ?? recorded(project.config, "runTimeoutMs") ?? maxStepMs(this.#db), set, roles };
   }
   /** Applies to runs that start afterwards. */
   setTimeLimits(credential: unknown, projectId: string, change: unknown): void {
@@ -738,8 +986,9 @@ export class Engine {
       }
       if (!opts.authorised) return waiting(unasked);
       const project = this.registry.requireProject(projectId);
-      if (a.runCount >= project.config.maxAgentRuns) return waiting("The assignment has reached its run limit, so nothing more is run by itself.");
-      if (this.#attempts(a, step) >= project.config.maxStepAttempts) return waiting("This step has used all its attempts, so nothing more is run by itself.");
+      const policy = effectivePolicy(this.#db, project);
+      if (a.runCount >= bounded(policy.maxAgentRuns)) return waiting("The assignment has reached its run limit, so nothing more is run by itself.");
+      if (this.#attempts(a, step) >= bounded(policy.maxStepAttempts)) return waiting("This step has used all its attempts, so nothing more is run by itself.");
       const admitted = this.#hooks.admit?.({ projectId, assignmentId: id, role: ROLE_OF[step], step });
       if (admitted && !admitted.ok) return waiting(`Not taken up by itself: ${admitted.reason}`);
       if (!interrupted && !opts.retryBlocked) return { outcome: "retry-later", why: `The provider program could not be started: ${a.blockReason ?? "no reason was given"}.` };
@@ -817,14 +1066,8 @@ export class Engine {
           out.push({ ...base, outcome: "left-suspended" });
           continue;
         }
-        const project = this.registry.requireProject(r.project_id);
-        if (!kept && this.#attempts(a, a.state) >= project.config.maxStepAttempts) {
-          applyTransition(this.#db, this.#now, { projectId: a.projectId, assignmentId: a.id, event: "BOUND_EXCEEDED", actor: ENGINE, reason: `interrupted ${a.state} exhausted its attempts` });
-          out.push({ ...base, outcome: "failed" });
-        } else {
-          this.#offerResume(a, r.id, `${a.state} was interrupted by a process restart`);
-          out.push({ ...base, outcome: "interrupted" });
-        }
+        this.#offerResume(a, r.id, `${a.state} was interrupted by a process restart`);
+        out.push({ ...base, outcome: "interrupted" });
       }
       return out;
     });
@@ -922,8 +1165,8 @@ export class Engine {
 
   /** A discarded run takes no attempt, nor does one a clean stop of NEXUS cut off, nor one marked as not attempted. */
   #attempts(a: Assignment, step: State): number {
-    return getRow<{ c: number }>(this.#db, "SELECT count(*) c FROM agent_runs WHERE project_id=? AND assignment_id=? AND step=? AND cycle=? AND rowid>? AND status<>'discarded' AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?||agent_runs.id, ?||agent_runs.id, ?||agent_runs.id))",
-      a.projectId, a.id, step, a.correctionCycle, this.#revisedAfter(a.projectId, a.id), STOPPED_KEY(""), UNATTEMPTED_KEY(""), UNVERIFIED_KEY(""))?.c ?? 0;
+    return getRow<{ c: number }>(this.#db, "SELECT count(*) c FROM agent_runs WHERE project_id=? AND assignment_id=? AND step=? AND cycle=? AND rowid>? AND status<>'discarded' AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN (?||agent_runs.id, ?||agent_runs.id, ?||agent_runs.id, ?||agent_runs.id))",
+      a.projectId, a.id, step, a.correctionCycle, this.#revisedAfter(a.projectId, a.id), STOPPED_KEY(""), UNATTEMPTED_KEY(""), UNVERIFIED_KEY(""), CONTINUED_KEY(""))?.c ?? 0;
   }
 
   #owner(credential: unknown, action: string, projectId?: string, assignmentId?: string): Actor {
@@ -946,12 +1189,9 @@ export class Engine {
     });
   }
 
-  #terminate(a: Assignment, reason: string): Assignment {
-    return applyTransition(this.#db, this.#now, { projectId: a.projectId, assignmentId: a.id, event: "BOUND_EXCEEDED", actor: ENGINE, reason });
-  }
-
-  #sessionFor(a: Assignment, role: Role, fresh: boolean): string {
-    if (!fresh) {
+  /** One session for each role of an assignment: a later step, a review included, is a follow-up in it. */
+  #sessionFor(a: Assignment, role: Role): string {
+    {
       const s = getRow<{ id: string }>(this.#db, "SELECT id FROM agent_sessions WHERE project_id=? AND assignment_id=? AND role=? ORDER BY created_at DESC, rowid DESC LIMIT 1", a.projectId, a.id, role);
       if (s) return s.id;
     }
@@ -983,7 +1223,7 @@ export class Engine {
     const a = this.#require(run.projectId, run.assignmentId);
     if (r.security) this.#eventOnce(run, r.security, { reason: reasonText(r.reason, "") });
     const outside = this.#outside(run, project, a, r);
-    if (outside.length > 0) this.#eventOnce(run, "BOUNDARY_VIOLATION", { paths: outside.slice(0, 20), count: outside.length });
+    if (outside.length > 0) this.#eventOnce(run, "BOUNDARY_VIOLATION", { paths: outside, count: outside.length });
     if (r.status !== "completed" || outside.length > 0) return;
     const verdict = this.#accept(a, project, run, r.output);
     if (!verdict.ok && verdict.security) this.#eventOnce(run, verdict.security, { errors: verdict.errors });
@@ -1034,16 +1274,17 @@ export class Engine {
       const role = ROLE_OF[step];
       const adapter = this.#agents.get(a.agents[role]);
       if (!adapter) throw new NexusError("AGENT_NOT_REGISTERED", `agent ${a.agents[role]} is not registered in this process`);
-      const sessionId = this.#sessionFor(a, role, step === "INDEPENDENT_REVIEW");
+      const sessionId = this.#sessionFor(a, role);
       const snapshot = this.registry.getSnapshot(a.projectId, a.snapshotId);
       if (!snapshot) throw new NexusError("SNAPSHOT_NOT_FOUND", "the assignment's requirement snapshot is missing");
       const runId = `RUN-${randomBytes(5).toString("hex")}`;
       const cancel = new AbortController();
       const own = stepTime(this.#db, project, role);
       const time: RunTime = maxMs !== undefined && maxMs < own.ms ? { ...own, ms: maxMs, setBy: "assignment" } : own;
-      const context: AgentContext = { requirements: snapshot.requirements, workspaceRoot: project.workspaceRoot, allowedPaths: a.plan?.workspace.allowedPaths ?? null, signal: cancel.signal, timeLimitMs: time.ms, delivery: this.deliveryRequired(a.projectId, a.id), verification: (a.plan?.verification ?? []).map((c) => c.command),
+      const continuing = this.#continuation(a, step);
+      const context: AgentContext = { ...(continuing ? { continuation: { reason: continuing.reason, files: continuing.files, ...(continuing.guidance ? { guidance: continuing.guidance } : {}), ...(continuing.report ? { report: continuing.report } : {}) } } : {}), requirements: snapshot.requirements, workspaceRoot: project.workspaceRoot, allowedPaths: a.plan?.workspace.allowedPaths ?? null, signal: cancel.signal, timeLimitMs: time.ms, delivery: this.deliveryRequired(a.projectId, a.id), verification: (a.plan?.verification ?? []).map((c) => c.command),
         record: this.#recorder({ runId, sessionId, projectId: a.projectId, assignmentId: a.id, role, step, attempt }, project) };
-      const base = { runId, sessionId, projectId: a.projectId, assignmentId: a.id, maxTurns: project.config.maxTurnsPerRun, context };
+      const base = { runId, sessionId, projectId: a.projectId, assignmentId: a.id, maxTurns: effectivePolicy(this.#db, project).maxTurnsPerRun ?? undefined, context };
       const needCandidate = (): { id: string; runId: string; report: ImplementationReport } => {
         const row = a.currentCandidateId ? getRow<{ run_id: string; report_json: string }>(this.#db, "SELECT run_id, report_json FROM candidates WHERE project_id=? AND id=?", a.projectId, a.currentCandidateId) : undefined;
         if (!a.currentCandidateId || !row) throw new NexusError("INTERNAL", `${step} requires a current candidate`);
@@ -1053,6 +1294,8 @@ export class Engine {
         const v = validate(name, doc);
         if (!v.ok) throw new NexusError("INTERNAL", `engine built an invalid ${name}`, v.errors);
       };
+      const repair = this.#getMeta<Repair>(REPAIR_KEY(a.projectId, a.id));
+      if (repair && repair.step === step && repair.cycle === a.correctionCycle) context.repair = { errors: repair.errors, answer: repair.answer };
       let req: AgentRequest;
       switch (step) {
         case "ARCHITECTURE_ASSESSMENT":
@@ -1068,9 +1311,28 @@ export class Engine {
           break;
         case "INDEPENDENT_REVIEW": {
           const c = needCandidate();
-          const input: ReviewRequest = { schema: "nexus.review-request/1", assignmentId: a.id, sessionId, candidateId: c.id, report: c.report, requirements: snapshot.requirements };
+          const brief = this.#getMeta<string>(BRIEF_KEY(a.projectId, c.id));
+          const input: ReviewRequest = { schema: "nexus.review-request/1", assignmentId: a.id, sessionId, candidateId: c.id, report: c.report, requirements: snapshot.requirements, ...(brief ? { instructions: brief } : {}) };
           built("reviewRequest", input);
-          req = { ...base, context: { ...context, candidateRunId: c.runId }, role: "reviewer", step, input };
+          req = { ...base, context: { ...context, candidateRunId: c.runId, ...this.#provenance(c.runId), evidence: this.#handover(a, c.id, false) }, role: "reviewer", step, input };
+          break;
+        }
+        case "VERIFICATION_BRIEFING": {
+          const c = needCandidate();
+          req = { ...base, context: { ...context, candidateRunId: c.runId, ...this.#provenance(c.runId) }, role: "architect", step, input: {
+            schema: "nexus.briefing-request/1", assignmentId: a.id, sessionId, candidateId: c.id, report: c.report, requirements: snapshot.requirements,
+            record: { plan: placeless(a.plan, this.#places(a.projectId)), ...this.#recordFor(a, c) },
+          } };
+          break;
+        }
+        case "CONTINUATION_DECISION": {
+          const held = this.#getMeta<Continuation>(CONTINUATION_KEY(a.projectId, a.id));
+          if (!held || (held.step !== "IMPLEMENTATION" && held.step !== "CORRECTION")) throw new NexusError("INTERNAL", "there is no unfinished step to look at");
+          const input: ContinuationRequest = {
+            schema: "nexus.continuation-request/1", assignmentId: a.id, sessionId, requirements: snapshot.requirements, tasks: a.plan?.tasks ?? [],
+            interrupted: { step: held.step, reason: held.reason, runsWithoutProgress: held.stalls, continuations: held.count, filesChangedByLastRun: held.files },
+          };
+          req = { ...base, role: "architect", step, input };
           break;
         }
         case "DELEGATION_DECISION": {
@@ -1084,24 +1346,25 @@ export class Engine {
             schema: "nexus.decision-request/1", assignmentId: a.id, sessionId, candidateId: c.id, requirements: snapshot.requirements, tasks: a.plan?.tasks ?? [],
             report: c.report,
             delegated: { forms: (d?.classes ?? []).map((f) => FORM_NAMES[f]), commands: (d?.commands ?? []).map((x) => x.text) }, requests,
+            // What was decided before, so that a need going round in circles can be seen as one.
+            earlier: placeless(permissions(this.#db, a.projectId, a.id).filter((p) => !this.#waiting(a).some((r) => r.command === p.command)).map((p) => ({ command: redact(p.command), disposition: p.disposition })), this.#places(a.projectId)),
           } };
           break;
         }
         case "CORRECTION": {
           const c = needCandidate();
-          const rows = allRows<FindingRow>(this.#db, "SELECT * FROM findings WHERE project_id=? AND assignment_id=? AND candidate_id=? AND severity='blocking' ORDER BY seq", a.projectId, a.id, c.id);
+          const rows = this.#toCorrect(a, c.id);
           const input: CorrectionRequest = {
-            schema: "nexus.correction-request/1", assignmentId: a.id, sessionId, candidateId: c.id, cycle: Math.max(1, a.correctionCycle), maxCycles: Math.max(1, a.correctionCycle, a.maxCorrectionCycles),
-            blockingFindings: rows.map((f) => ({ id: f.finding_id, requirementIds: JSON.parse(f.requirement_ids_json) as string[], description: redact(f.description) })),
+            schema: "nexus.correction-request/1", assignmentId: a.id, sessionId, candidateId: c.id, cycle: Math.max(1, a.correctionCycle), maxCycles: Math.max(1, a.correctionCycle, a.maxCorrectionCycles ?? 0),
+            blockingFindings: rows.map((f) => ({ id: f.finding_id, requirementIds: JSON.parse(f.requirement_ids_json) as string[], description: redact(f.description) })), ...(this.#getMeta<string>(INSTRUCTED_KEY(a.projectId, c.id)) ? { instructions: this.#getMeta<string>(INSTRUCTED_KEY(a.projectId, c.id))! } : {}),
           };
           built("correctionRequest", input);
-          req = { ...base, role: "implementer", step, input };
+          req = { ...base, context: { ...context, ...(a.plan ? { plan: a.plan } : {}) }, role: "implementer", step, input };
           break;
         }
         case "ARCHITECT_ASSESSMENT": {
           const c = needCandidate();
-          req = { ...base, context: { ...context, candidateRunId: c.runId }, role: "architect", step, input: { schema: "nexus.assessment-request/1", assignmentId: a.id, sessionId, candidateId: c.id, report: c.report, requirements: snapshot.requirements, ...this.#reviewRecord(a, c),
-            record: assessmentRecord(this.#db, a, { candidateId: c.id, since: this.#revisedAfter(a.projectId, a.id), evidence: this.#hooks.evidence?.(a.projectId, a.id) ?? [] }) } };
+          req = { ...base, context: { ...context, candidateRunId: c.runId, ...this.#provenance(c.runId) }, role: "architect", step, input: { schema: "nexus.assessment-request/1", assignmentId: a.id, sessionId, candidateId: c.id, report: c.report, requirements: snapshot.requirements, ...this.#recordFor(a, c) } };
           break;
         }
       }
@@ -1126,6 +1389,53 @@ export class Engine {
    * What the assessing Architect is told of the review (NXR-3): the verdict and findings on exactly this candidate, and the findings
    * this candidate answers, which are those of the one before it. Nothing older is given, so that nothing stale is taken for current.
    */
+  /**
+   * The findings on a candidate that are to be corrected. The Architect judged the Reviewer's: one about requirements it did not find
+   * wanting stays on record and is not sent on. Where no assessment says what was wanting, every blocking finding is sent.
+   */
+  #toCorrect(a: Assignment, candidateId: string): FindingRow[] {
+    const rows = allRows<FindingRow & { step: string }>(this.#db, "SELECT f.*, r.step FROM findings f JOIN agent_runs r ON r.id=f.run_id WHERE f.project_id=? AND f.assignment_id=? AND f.candidate_id=? AND f.severity='blocking' ORDER BY f.seq", a.projectId, a.id, candidateId);
+    const ids = (f: FindingRow) => JSON.parse(f.requirement_ids_json) as string[];
+    const wanting = new Set(rows.filter((f) => f.step === "ARCHITECT_ASSESSMENT").flatMap(ids));
+    return wanting.size === 0 ? rows : rows.filter((f) => f.step !== "INDEPENDENT_REVIEW" || ids(f).some((i) => wanting.has(i)));
+  }
+
+  /** What the Architect is given of a candidate: the review of it, what was rejected before, and what is on record of how it was made. */
+  #recordFor(a: Assignment, c: { id: string; report: ImplementationReport }): { review: unknown; corrections: unknown[]; record: Record<string, unknown> } {
+    const rejected = allRows<{ candidate_id: string; requirement_ids_json: string }>(this.#db, "SELECT candidate_id, requirement_ids_json FROM findings WHERE project_id=? AND assignment_id=? AND severity='blocking' AND candidate_id<>? ORDER BY seq", a.projectId, a.id, c.id);
+    const earlierRejections = [...new Set(rejected.map((f) => f.candidate_id))].map((candidateId) => ({ candidateId, requirementIds: [...new Set(rejected.filter((f) => f.candidate_id === candidateId).flatMap((f) => JSON.parse(f.requirement_ids_json) as string[]))] }));
+    return {
+      ...placeless(this.#reviewRecord(a, c), this.#places(a.projectId)),
+      record: { ...placeless(assessmentRecord(this.#db, a, { candidateId: c.id, since: this.#revisedAfter(a.projectId, a.id), evidence: this.#hooks.evidence?.(a.projectId, a.id) ?? [] }), this.#places(a.projectId)), activity: this.#handover(a, c.id, true), earlierRejections, candidateHistory: this.#history(a, c.id) },
+    };
+  }
+
+  /** How each earlier candidate of these requirements fared, in order: what a run of refinements of one matter shows itself by. */
+  #history(a: Assignment, candidateId: string): Array<Record<string, unknown>> {
+    const earlier = allRows<{ id: string }>(this.#db, "SELECT c.id FROM candidates c JOIN agent_runs r ON r.id=c.run_id WHERE c.project_id=? AND c.assignment_id=? AND r.rowid>? AND c.ordinal < (SELECT ordinal FROM candidates WHERE project_id=? AND id=?) ORDER BY c.ordinal",
+      a.projectId, a.id, this.#revisedAfter(a.projectId, a.id), a.projectId, candidateId);
+    const assessments = allRows<{ output_json: string | null }>(this.#db, "SELECT output_json FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='ARCHITECT_ASSESSMENT' AND status='completed' ORDER BY rowid DESC", a.projectId, a.id)
+      .map((r) => JSON.parse(r.output_json ?? "null") as VerificationResult | null);
+    return earlier.map(({ id }) => {
+      const review = this.#reviewOf(a, id);
+      const judged = assessments.find((o) => o?.candidateId === id);
+      const count = (severity: string): number => (review?.findings ?? []).filter((f) => f.severity === severity).length;
+      return {
+        candidate: id, reviewVerdict: review?.verdict ?? "none", blockingFindings: count("blocking"), nonBlockingFindings: count("non_blocking"),
+        architectFoundUnmet: judged ? judged.results.filter(isDefect).map((r) => r.requirementId) : "not assessed",
+        ...(judged?.progress ? { architectReportedProgress: redact(judged.progress) } : {}),
+      };
+    });
+  }
+
+  /** Where the project is on this computer, to be left out of what is handed on. */
+  #places(projectId: string): string[] { return [this.#hooks.folderOf?.(projectId) ?? "", this.registry.getProject(projectId)?.workspaceRoot ?? ""]; }
+
+  #handover(a: Assignment, candidateId: string, reviews: boolean): Record<string, unknown> {
+    return handover(this.#db, { projectId: a.projectId, assignmentId: a.id, candidateId, reviews, since: this.#revisedAfter(a.projectId, a.id), evidence: this.#hooks.evidence?.(a.projectId, a.id) ?? [],
+      folders: this.#places(a.projectId) });
+  }
+
   #reviewRecord(a: Assignment, c: { id: string; report: ImplementationReport }): { review: unknown; corrections: unknown[] } {
     const found = (candidateId: string): FindingRow[] => allRows<FindingRow>(this.#db, "SELECT * FROM findings WHERE project_id=? AND assignment_id=? AND candidate_id=? ORDER BY seq", a.projectId, a.id, candidateId);
     const requirements = (f: FindingRow) => JSON.parse(f.requirement_ids_json) as string[];
@@ -1134,10 +1444,11 @@ export class Engine {
     const reviews = allRows<{ id: string; output_json: string | null }>(this.#db, "SELECT id, output_json FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='INDEPENDENT_REVIEW' AND status='completed' ORDER BY rowid DESC", a.projectId, a.id);
     let review: unknown = null;
     for (const r of reviews) {
-      const o = JSON.parse(r.output_json ?? "null") as { candidateId?: string; verdict?: string; findings?: Array<{ id: string; evidence: unknown }> } | null;
+      const o = JSON.parse(r.output_json ?? "null") as { candidateId?: string; verdict?: string; findings?: Array<{ id: string; evidence: unknown }>; checks?: Array<{ requirementId: string; result: string; method: string; evidence: Evidence[] }>; notPerformed?: string[] } | null;
       if (o?.candidateId !== c.id) continue;
       const evidence = new Map((o.findings ?? []).map((f) => [f.id, f.evidence]));
-      review = { candidateId: c.id, verdict: o.verdict, findings: found(c.id).filter((f) => f.run_id === r.id).map((f) => ({ ...shown(f), evidence: (evidence.get(f.finding_id) as Evidence[] | undefined)?.map((e) => ({ ...e, ref: redact(e.ref) })) })) };
+      // The Reviewer's own account of how each requirement was checked. Where there is none, that is said, not filled in.
+      review = { candidateId: c.id, verdict: o.verdict, checks: o.checks?.map((k) => ({ requirementId: k.requirementId, result: k.result, method: redact(k.method), evidence: k.evidence.map((e) => ({ ...e, ref: redact(e.ref) })) })) ?? "not given", notPerformed: o.notPerformed?.map((n) => redact(n)) ?? "not given", findings: found(c.id).filter((f) => f.run_id === r.id).map((f) => ({ ...shown(f), evidence: (evidence.get(f.finding_id) as Evidence[] | undefined)?.map((e) => ({ ...e, ref: redact(e.ref) })) })) };
       break;
     }
     const before = getRow<{ id: string }>(this.#db, "SELECT id FROM candidates WHERE project_id=? AND assignment_id=? AND ordinal = (SELECT ordinal FROM candidates WHERE project_id=? AND id=?) - 1", a.projectId, a.id, a.projectId, c.id);
@@ -1171,6 +1482,7 @@ export class Engine {
   }
 
   #closeRun(runId: string, sessionId: string, status: string, f: { output?: unknown; error?: string; turns?: number } = {}): void {
+    if (runId === this.#adopting) return;
     let out: string | null = null;
     if (f.output !== undefined) {
       // What cannot be written out, such as a value nested too deeply, cannot be turned into a string safely either.
@@ -1211,9 +1523,15 @@ export class Engine {
       if (outcome.kind === "timeout") {
         const limit = describeStepTime(p.role, p.time);
         this.#closeRun(p.runId, p.sessionId, "failed", { error: `timed out after ${p.time.ms} ms: ${limit} stopped the run` });
+        // A retry is told that the folder may hold part of the work. The Architect's look has no work of its own to tell of.
+        const stepNow = p.step === "CONTINUATION_DECISION" ? this.#leaveDecision(fresh) : fresh;
+        if (p.step !== "CONTINUATION_DECISION") {
+          const before = this.#continuation(fresh, p.step);
+          this.#setMeta(CONTINUATION_KEY(projectId, id), { ...(before ?? { step: p.step, cycle: fresh.correctionCycle, files: [], stalls: 0, count: 0, since: 0 }), reason: "an earlier run of this step was stopped by its time limit" } satisfies Continuation);
+        }
         // Recoverable (NEXUS-09): the owner decides whether it runs again. It had started, so the attempt is used.
         const why = `execution time bound exceeded: ${limit} stopped the run. It had started, so it used one attempt and may have been charged; retrying may be charged again. If the work needs longer, raise the limit under the project's time limits before retrying.`;
-        return { ran: true, assignment: this.#blockOrFail(fresh, project, p, "AGENT_BLOCKED", why) };
+        return { ran: true, assignment: this.#blockOrFail(stepNow, project, p, "AGENT_BLOCKED", why) };
       }
       if (outcome.kind === "threw") {
         const msg = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
@@ -1236,11 +1554,9 @@ export class Engine {
       if (r.security) this.#eventOnce(p, r.security, { reason: reasonText(r.reason, "") });
       // What an implementer's run really changed is judged too, whatever its report says and however it ended.
       const outside = this.#outside(p, project, fresh, r);
-      if (outside.length > 0) this.#eventOnce(p, "BOUNDARY_VIOLATION", { paths: outside.slice(0, 20), count: outside.length });
-      if (r.turns > project.config.maxTurnsPerRun) {
-        this.#closeRun(p.runId, p.sessionId, "failed", { output: r.output, turns: r.turns, error: `turn bound exceeded (${r.turns} > ${project.config.maxTurnsPerRun})` });
-        return this.#terminate(fresh, "turn bound exceeded");
-      }
+      if (outside.length > 0) this.#eventOnce(p, "BOUNDARY_VIOLATION", { paths: outside, count: outside.length });
+      // The turn number is the program's to hold (`--max-turns`): what it counts and reports afterwards does not undo finished work.
+      if ((r.limit === "turns" || r.limit === "size" || (r.limit === "time" && p.step === "CONTINUATION_DECISION")) && outside.length === 0) return this.#limitReached(fresh, p, r);
       if (r.status === "failed") {
         const why = reasonText(r.reason, "agent reported failure");
         this.#closeRun(p.runId, p.sessionId, "failed", { output: r.output, turns: r.turns, error: why });
@@ -1253,7 +1569,7 @@ export class Engine {
       }
 
       if (outside.length > 0) {
-        const why = `the workspace holds changes outside the authorised paths: ${outside.slice(0, 10).join(", ")} (put them back before the step is tried again)`.slice(0, 500);
+        const why = `${OUTSIDE_ERROR}: ${outside.join(", ")} (put them back before the step is tried again)`;
         this.#closeRun(p.runId, p.sessionId, "invalid", { output: r.output, turns: r.turns, error: why });
         return this.#blockOrFail(fresh, project, p, "OUTPUT_INVALID", why);
       }
@@ -1263,28 +1579,159 @@ export class Engine {
         const summary = verdict.errors.map((e) => `${e.code}@${e.path || "$"}: ${e.message}`).join("; ");
         this.#closeRun(p.runId, p.sessionId, "invalid", { output: r.output, turns: r.turns, error: summary });
         if (verdict.security) this.#eventOnce(p, verdict.security, { errors: verdict.errors });
-        return this.#blockOrFail(fresh, project, p, "OUTPUT_INVALID", `invalid ${p.step} output: ${summary}`.slice(0, 500));
+        // A fault in how the answer was written goes back to its author, and nothing else runs again. It goes on while that gets
+        // somewhere: every fault is one not pointed out before, or none has come back and fewer are left. Kinds of fault are finite and a
+        // falling number ends, so this ends without a count of attempts.
+        const faults = [...new Set(verdict.errors.map(faultKind))];
+        const held = this.#getMeta<Repair>(REPAIR_KEY(projectId, id));
+        const before = held && held.step === p.step && held.cycle === fresh.correctionCycle ? held : null;
+        const seen = before?.seen ?? [];
+        const again = faults.filter((f) => seen.includes(f));
+        const advanced = again.length === 0 || (again.every((f) => (before?.last ?? seen).includes(f)) && verdict.errors.length < (before?.count ?? 0));
+        // An owner-set attempt limit counts a repair like any attempt. An answer that cannot be written out cannot be handed back.
+        const max = effectivePolicy(this.#db, project).maxStepAttempts;
+        let answer: string | undefined;
+        try { answer = typeof r.output === "string" ? r.output : JSON.stringify(r.output); } catch { answer = undefined; }
+        if (!verdict.security && !NOT_A_FORMAT_FAULT.includes(verdict.code) && advanced && answer !== undefined && (max === null || p.attempt < max)) {
+          this.#setMeta(REPAIR_KEY(projectId, id), { step: p.step, cycle: fresh.correctionCycle, seen: [...new Set([...seen, ...faults])], last: faults, count: verdict.errors.length, errors: summary, answer: redact(answer) } satisfies Repair);
+          return this.#require(projectId, id);
+        }
+        return this.#blockOrFail(fresh, project, p, "OUTPUT_INVALID", `invalid ${p.step} output: ${summary}${advanced ? "" : " (the same problem came back after it was pointed out)"}`);
       }
       this.#closeRun(p.runId, p.sessionId, "completed", { output: r.output, turns: r.turns });
+      this.#db.prepare("DELETE FROM meta WHERE key=?").run(REPAIR_KEY(projectId, id));
+      // The Architect's look takes no attempt from itself; a step that is finished carries nothing further.
+      if (p.step === "CONTINUATION_DECISION") this.#setMeta(CONTINUED_KEY(p.runId), true);
+      else this.#db.prepare("DELETE FROM meta WHERE key=?").run(CONTINUATION_KEY(projectId, id));
       verdict.commit();
       applyTransition(this.#db, this.#now, { projectId, assignmentId: id, event: verdict.event, actor: ENGINE, blockReason: verdict.blockReason });
       verdict.afterCommit?.();
       return this.#require(projectId, id);
   }
 
-  /** Malformed or blocked step: stop and ask the owner, unless the step has used all its attempts. */
+  /** Malformed or blocked step: stop and ask the owner. Nothing is ended: with no attempts left, each approval gives one more. */
   #blockOrFail(a: Assignment, project: Project, p: RunIdentity, event: "AGENT_BLOCKED" | "OUTPUT_INVALID", reason: string): Assignment {
-    if (p.attempt >= project.config.maxStepAttempts) return this.#terminate(a, `${reason}; step attempt bound reached`);
+    const max = effectivePolicy(this.#db, project).maxStepAttempts;
+    const left = max === null ? "" : p.attempt >= max ? `All ${max} attempts are used; approving gives one more. ` : `${max - p.attempt} attempt(s) left. `;
     const blocked = applyTransition(this.#db, this.#now, { projectId: a.projectId, assignmentId: a.id, event, actor: ENGINE, blockReason: reason });
-    this.#retryRequest(a, p, `Retry ${p.step}? ${project.config.maxStepAttempts - p.attempt} attempt(s) left. ${this.#chargedNote(p.runId)}${reason}`);
+    this.#retryRequest(a, p, `Retry ${p.step}? ${left}${this.#chargedNote(p.runId)}${reason}`);
     return blocked;
   }
 
   #retryRequest(a: Assignment, p: RunIdentity, summary: string): void {
     this.approvals.createRequest({
       projectId: a.projectId, assignmentId: a.id, kind: "INTERVENTION", requestedDecision: "retry_step",
-      summary: summary.slice(0, 500), evidence: [{ kind: "log", ref: `run:${p.runId}` }],
+      summary, evidence: [{ kind: "log", ref: `run:${p.runId}` }],
     });
+  }
+
+  #continuation(a: Assignment, step: State): Continuation | null {
+    const held = this.#getMeta<Continuation>(CONTINUATION_KEY(a.projectId, a.id));
+    return held && held.step === step && held.cycle === a.correctionCycle ? held : null;
+  }
+
+  /** Back from the Architect's look to the step it was about, so that a retry is of that step. */
+  #leaveDecision(a: Assignment): Assignment {
+    const held = this.#getMeta<Continuation>(CONTINUATION_KEY(a.projectId, a.id));
+    return applyTransition(this.#db, this.#now, { projectId: a.projectId, assignmentId: a.id, event: held?.step === "CORRECTION" ? "CORRECTION_CONTINUED" : "IMPLEMENTATION_CONTINUED", actor: ENGINE, reason: "the Architect's look at the unfinished step did not finish" });
+  }
+
+  /**
+   * A run stopped at its turn limit or by a stream safeguard. What it did stays, and the step goes on: at once while it is getting
+   * somewhere, after the Architect has looked where that is doubtful, and with the owner's word where it is not. Changed files alone are
+   * not progress: the folder has to be in a state not seen before (or, where no state is known, hold a file not changed before).
+   */
+  #limitReached(a: Assignment, p: RunIdentity, r: AgentResponse): Assignment {
+    const why = reasonText(r.reason, "the run was stopped before it finished");
+    this.#closeRun(p.runId, p.sessionId, "blocked", { output: r.output, turns: r.turns, error: why });
+    this.#setMeta(CONTINUED_KEY(p.runId), true);
+    // The Architect's own look: the unfinished step's record stays as it is, and the owner decides.
+    if (p.step === "CONTINUATION_DECISION") {
+      return this.#askOwner(this.#leaveDecision(a), p, "the Architect's look at the unfinished step was itself stopped before it finished. Approve a retry to continue the step.");
+    }
+    const before = this.#continuation(a, p.step);
+    const changed = (r.changed ?? []).map((path) => redact(path));
+    const builds = p.step === "IMPLEMENTATION" || p.step === "CORRECTION";
+    const states = before?.states ?? [], seen = before?.seen ?? [];
+    const progressed = changed.length > 0 && (r.workspaceState === undefined ? changed.some((f) => !seen.includes(f)) : !states.includes(r.workspaceState));
+    const stalls = progressed ? 0 : (before?.stalls ?? 0) + 1;
+    const since = (before?.since ?? 0) + 1;
+    const next: Continuation = {
+      step: p.step, cycle: a.correctionCycle, reason: r.limit === "size" ? "an earlier run of this step was stopped by a safeguard on the size of its output" : "an earlier run of this step reached its turn limit before it finished",
+      files: changed, stalls, since, count: (before?.count ?? 0) + 1, reviews: before?.reviews ?? 0,
+      states: (r.workspaceState === undefined ? states : [...states, r.workspaceState]), seen: [...new Set([...seen, ...changed])],
+      ...(before?.guidance ? { guidance: before.guidance } : {}), ...(before?.report ? { report: before.report } : {}),
+    };
+    const key = CONTINUATION_KEY(a.projectId, a.id);
+    const restart = (): void => this.#setMeta(key, { ...next, stalls: 0, since: 0, reviews: 0, states: [], seen: [] });
+    if (stalls >= (builds ? STALLS_FOR_OWNER : READING_STALLS_FOR_OWNER)) {
+      restart();
+      return this.#askOwner(a, p, `no progress: ${stalls} runs of ${p.step} in a row stopped before finishing without getting further. Narrow the task, or change the limit that stopped them, then approve the retry.`);
+    }
+    if (builds && (stalls === STALLS_FOR_ARCHITECT || since >= CONTINUATIONS_PER_REVIEW)) {
+      if ((next.reviews ?? 0) >= REVIEWS_BEFORE_OWNER) {
+        restart();
+        return this.#askOwner(a, p, `${p.step} is unfinished after ${next.count} runs and ${REVIEWS_BEFORE_OWNER} looks by the Architect. Approve a retry to carry on.`);
+      }
+      this.#setMeta(key, { ...next, since: 0, reviews: (next.reviews ?? 0) + 1 });
+      return applyTransition(this.#db, this.#now, { projectId: a.projectId, assignmentId: a.id, event: "LIMIT_REVIEW_REQUESTED", actor: ENGINE, reason: `${p.step} is unfinished after ${next.count} run(s) that stopped before finishing` });
+    }
+    this.#setMeta(key, next);
+    return this.#require(a.projectId, a.id);
+  }
+
+  #askOwner(a: Assignment, p: RunIdentity, why: string): Assignment {
+    const reason = why;
+    const blocked = applyTransition(this.#db, this.#now, { projectId: a.projectId, assignmentId: a.id, event: "AGENT_BLOCKED", actor: ENGINE, blockReason: reason });
+    this.#retryRequest(a, p, `Retry ${blocked.retryState}? ${reason}`);
+    return blocked;
+  }
+
+  /** The newest thing that happened to the assignment, holds apart, was the owner saying to go again. */
+  #ownerAllowed(a: Assignment): boolean {
+    const last = getRow<{ event: string }>(this.#db, "SELECT event FROM transitions WHERE project_id=? AND assignment_id=? AND event NOT IN ('PAUSE','RESUME','HALT','CLEAR_HALT') ORDER BY seq DESC LIMIT 1", a.projectId, a.id);
+    return last !== undefined && OWNER_RETRIES.includes(last.event);
+  }
+
+  /** What each of these requirements has been through: unmet without a break up to this candidate, or resolved in between and unmet again. */
+  #standing(a: Assignment, candidateId: string, requirementIds: readonly string[]): string {
+    const before = this.#rejections(a, candidateId);
+    return [...new Set(requirementIds)].sort().map((id) => {
+      let row = 0;
+      while (row < before.length && before[before.length - 1 - row]!.has(id)) row += 1;
+      const all = before.filter((set) => set.has(id)).length;
+      if (all > row) return `${id} unmet again after having been resolved (${all + 1} candidates in all)`;
+      return row > 0 ? `${id} unmet on ${row + 1} candidates in a row` : `${id} unmet on this candidate`;
+    }).join("; ");
+  }
+
+  /** The requirements each earlier candidate was rejected for, oldest first, since the requirements were last revised. */
+  #rejections(a: Assignment, candidateId: string): Array<Set<string>> {
+    const before = allRows<{ id: string }>(this.#db, "SELECT c.id FROM candidates c JOIN agent_runs r ON r.id=c.run_id WHERE c.project_id=? AND c.assignment_id=? AND r.rowid>? AND c.ordinal < (SELECT ordinal FROM candidates WHERE project_id=? AND id=?) ORDER BY c.ordinal",
+      a.projectId, a.id, this.#revisedAfter(a.projectId, a.id), a.projectId, candidateId);
+    return before.map((c) => new Set(allRows<FindingRow>(this.#db, "SELECT * FROM findings WHERE project_id=? AND assignment_id=? AND candidate_id=? AND severity='blocking'", a.projectId, a.id, c.id)
+      .flatMap((f) => JSON.parse(f.requirement_ids_json) as string[])));
+  }
+
+  /** Every requirement rejected now was rejected on enough earlier candidates too, whatever else was rejected beside it then. */
+  #repeating(a: Assignment, candidateId: string, requirementIds: readonly string[]): boolean {
+    const rejected = this.#rejections(a, candidateId);
+    return requirementIds.length > 0 && requirementIds.every((id) => rejected.filter((set) => set.has(id)).length >= SAME_REJECTIONS - 1);
+  }
+
+  /** Whether the folder this candidate left is one an earlier candidate already left. False where no folder state is on record. */
+  #seenBefore(a: Assignment, candidateId: string): boolean {
+    const made = allRows<{ id: string; run_id: string }>(this.#db, "SELECT id, run_id FROM candidates WHERE project_id=? AND assignment_id=? ORDER BY ordinal", a.projectId, a.id);
+    const states = new Map((this.#hooks.evidence?.(a.projectId, a.id) ?? []).map((e) => [e.runId, e.folderAfter]));
+    const at = made.findIndex((c) => c.id === candidateId);
+    const now = at < 0 ? undefined : states.get(made[at]!.run_id);
+    return now !== undefined && made.slice(0, at).some((c) => states.get(c.run_id) === now);
+  }
+
+  /** The independent review of one candidate, as it was given. */
+  #reviewOf(a: Assignment, candidateId: string): { verdict?: string; findings?: Array<{ id: string; severity: string; description: string; requirementIds: string[] }> } | undefined {
+    return allRows<{ output_json: string | null }>(this.#db, "SELECT output_json FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='INDEPENDENT_REVIEW' AND status='completed' ORDER BY rowid DESC", a.projectId, a.id)
+      .map((r) => JSON.parse(r.output_json ?? "null") as { candidateId?: string; verdict?: string; findings?: Array<{ id: string; severity: string; description: string; requirementIds: string[] }> } | null).find((r) => r?.candidateId === candidateId) ?? undefined;
   }
 
   /** The Architect's reasons as blocking findings: the delivery instructions where they are wrong, and each requirement found unmet. */
@@ -1295,7 +1742,24 @@ export class Engine {
     return [
       ...(o.delivery && takes(o.delivery) ? [{ id: DELIVERY_FINDING, requirementIds: all, description: `The Architect rejected the delivery instructions: ${said(o.delivery.evidence)}${also}`, evidence: o.delivery.evidence }] : []),
       ...o.results.filter(takes).map((r) => ({ id: `VERIFY-${r.requirementId}`.slice(0, 96), requirementIds: [r.requirementId], description: `The Architect found requirement ${r.requirementId} unmet: ${said(r.evidence)}${also}`, evidence: r.evidence })),
-    ].slice(0, 200);
+    ];
+  }
+
+  /** What the owner is asked to accept: the Reviewer's verdict as it was, and every requirement nobody verified. */
+  #acceptanceSummary(a: Assignment, candidateId: string, o: VerificationResult): string {
+    const review = this.#reviewOf(a, candidateId);
+    const open = [...o.results.filter((r) => r.result === "unverified").map((r) => r.requirementId), ...(o.delivery?.result === "unverified" ? ["the delivery instructions"] : [])];
+    const listed = (severity: string): string[] => (review?.findings ?? []).filter((f) => f.severity === severity).map((f) => `${f.id}: ${redact(f.description)}`);
+    const found = listed("blocking"), minor = listed("non_blocking");
+    return [
+      `Accept candidate ${candidateId}?`,
+      open.length ? `NOT VERIFIED: ${open.join(", ")}. ${o.accessProblem ?? ""}` : "",
+      review?.verdict === "pass" ? "Independent review passed and the architect's assessment is complete."
+        : `The independent review did not pass it. Reviewer's verdict: ${(review?.verdict ?? "none").toUpperCase()}.${found.length ? ` Reviewer found: ${found.join("; ")}` : ""} The Architect judged the requirements and found none unmet. Architect's reasons: ${redact(o.reviewDisagreement ?? "none given")}`,
+      o.carried?.length ? `Carried forward, not required for acceptance (the Architect's account): ${o.carried.map((x) => `${x.kind.replaceAll("_", " ")}: ${redact(x.note)}`).join("; ")}` : "",
+      minor.length ? `The Reviewer's non-blocking findings on this candidate: ${minor.join("; ")}` : "",
+      "Only the owner can accept.",
+    ].filter(Boolean).join(" ");
   }
 
   #recordFindings(a: { projectId: string; id: string }, runId: string, candidateId: string, findings: Array<{ id: string; requirementIds: string[]; description: string; evidence: Evidence[] }>): void {
@@ -1313,17 +1777,27 @@ export class Engine {
     const findings = this.#assessmentFindings(o, all, isDefect);
     // Where the instructions are wrong, what the Architect said of them is part of what the owner is told.
     if (isDefect(o.delivery)) why = `${why}: ${o.delivery!.evidence.map((x) => x.ref).join("; ")}`;
-    const limitHit = a.correctionCycle >= a.maxCorrectionCycles;
+    const limitHit = a.correctionCycle >= bounded(a.maxCorrectionCycles);
+    const repeated = findings.flatMap((f) => f.requirementIds);
+    // The same requirements again: the Architect says whether the work is getting anywhere. Its account does not count for work that
+    // is back in a state it was already in.
+    const stalled = !limitHit && this.#repeating(a, o.candidateId, repeated) && !(o.progress?.trim() && !this.#seenBefore(a, o.candidateId));
+    const standing = limitHit || stalled ? this.#standing(a, o.candidateId, repeated) : "";
+    // What the owner is deciding about: which work, and what of it is still wanting. It stays where it is, unaccepted.
+    const held = `Current candidate ${o.candidateId}, not accepted. Outstanding: ${standing || "the delivery instructions"}.`;
     return {
-      ok: true, event: limitHit ? "CORRECTION_LIMIT_REACHED" : isDefect(o.delivery) ? "DELIVERY_REJECTED" : "ASSESSMENT_CORRECTION",
-      blockReason: limitHit ? `correction limit reached (${a.maxCorrectionCycles} cycle(s)); architect assessment found ${why}`.slice(0, 500) : undefined,
-      commit: () => this.#recordFindings(a, p.runId, o.candidateId, findings),
-      afterCommit: limitHit ? () => {
+      ok: true, event: limitHit ? "CORRECTION_LIMIT_REACHED" : stalled ? "NO_PROGRESS" : isDefect(o.delivery) ? "DELIVERY_REJECTED" : "ASSESSMENT_CORRECTION",
+      blockReason: limitHit ? `correction limit reached (${a.maxCorrectionCycles} cycle(s)); architect assessment found ${why}` : stalled ? `no progress: ${standing}. Architect assessment found ${why}` : undefined,
+      commit: () => {
+        this.#recordFindings(a, p.runId, o.candidateId, findings);
+        if (o.instructions) this.#setMeta(INSTRUCTED_KEY(a.projectId, o.candidateId), redact(o.instructions));
+      },
+      afterCommit: limitHit || stalled ? () => {
         this.approvals.createRequest({
           projectId: a.projectId, assignmentId: a.id, kind: "INTERVENTION", requestedDecision: "extend_correction_limit",
-          summary: (o.ownerDecision
+          summary: `${held} ` + (stalled ? `no progress: ${standing}. Allow one more correction cycle? Architect assessment found ${why}. Your options: allow one more correction cycle, or reject the assignment.` : o.ownerDecision
             ? `The Architect says this needs you: ${o.ownerDecision} The correction limit (${a.maxCorrectionCycles}) is reached: allow one more correction cycle? Found ${why}`
-            : `Correction limit (${a.maxCorrectionCycles}) reached. Allow one more correction cycle? Architect assessment found ${why}`).slice(0, 500), evidence: [{ kind: "log", ref: `run:${p.runId}` }],
+            : `Correction limit (${a.maxCorrectionCycles}) reached. Allow one more correction cycle? Architect assessment found ${why}`), evidence: [{ kind: "log", ref: `run:${p.runId}` }],
         });
       } : undefined,
     };
@@ -1331,7 +1805,7 @@ export class Engine {
 
   /** The failed assessment a blocked assignment stands on, if it stands on one and a correction cycle is left. */
   #blockedOnAssessment(a: Assignment): { runId: string; output: VerificationResult } | null {
-    if (a.state !== "BLOCKED" || a.retryState !== "ARCHITECT_ASSESSMENT" || a.correctionCycle >= a.maxCorrectionCycles) return null;
+    if (a.state !== "BLOCKED" || a.retryState !== "ARCHITECT_ASSESSMENT" || a.correctionCycle >= bounded(a.maxCorrectionCycles)) return null;
     const run = getRow<{ id: string; status: string; output_json: string | null }>(this.#db, "SELECT id, status, output_json FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='ARCHITECT_ASSESSMENT' ORDER BY rowid DESC LIMIT 1", a.projectId, a.id);
     if (run?.status !== "completed" || run.output_json === null) return null;
     const output = JSON.parse(run.output_json) as VerificationResult;
@@ -1393,8 +1867,16 @@ export class Engine {
     return context !== null && context !== undefined && r.tool === "Bash" && !r.masked && digestOf(r.command) === r.digest && currentDelegation(this.#db, a.projectId, a.id, context.configuration)?.id === r.envelope;
   }
 
-  #consultations(a: Assignment): number {
-    return getRow<{ c: number }>(this.#db, "SELECT count(*) c FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='DELEGATION_DECISION' AND status='completed' AND cycle=?", a.projectId, a.id, a.correctionCycle)?.c ?? 0;
+  /** How many of this cycle's latest decisions, in a row, allowed nothing: asking again is then getting nowhere. */
+  #emptyConsultations(a: Assignment): number {
+    const rows = allRows<{ output_json: string | null }>(this.#db, "SELECT output_json FROM agent_runs WHERE project_id=? AND assignment_id=? AND step='DELEGATION_DECISION' AND status='completed' AND cycle=? ORDER BY rowid DESC", a.projectId, a.id, a.correctionCycle);
+    let n = 0;
+    for (const r of rows) {
+      const o = r.output_json ? (JSON.parse(r.output_json) as { decisions?: Array<{ decision?: string }> }) : {};
+      if (o.decisions?.some((d) => d.decision === "allow")) break;
+      n += 1;
+    }
+    return n;
   }
 
   #delegatedFindings(allowed: PermissionRecord[], requirementIds: string[]) {
@@ -1412,7 +1894,7 @@ export class Engine {
     const listed = [...new Map(records.map((r) => [r.digest, r])).values()].map((r) => `${r.command} (${r.scope === "provider" ? "refused by the provider's program, which NEXUS cannot override" : r.why || "not delegated"})`).join("; ");
     const request = this.approvals.createRequest({
       projectId: a.projectId, assignmentId: a.id, kind: "INTERVENTION", requestedDecision: "retry_step",
-      summary: `Permission needed: ${listed}. Approve to go on to the review without it, or allow it.`.slice(0, 500), evidence: [{ kind: "log", ref: `run:${runId}` }],
+      summary: `Permission needed: ${listed}. Approve to go on to the review without it, or allow it.`, evidence: [{ kind: "log", ref: `run:${runId}` }],
     });
     for (const r of records) recordPermission(this.#db, a.projectId, a.id, { ...r, disposition: "ESCALATED", escalation: request.id });
     // What the Architect refused under this envelope is offered with it: the owner may see it otherwise.
@@ -1536,8 +2018,7 @@ export class Engine {
         // An empty list answers nothing (Q8: the schema NEXUS gave offered the field, and a live report carried it empty). Entries are refused.
         if (p.step === "IMPLEMENTATION" && (o.findingResponses?.length ?? 0) > 0) return rejected("UNEXPECTED_FIELD", "findingResponses", "finding responses belong to corrections only");
         if (p.step === "CORRECTION") {
-          const blocking = allRows<{ finding_id: string }>(this.#db, "SELECT finding_id FROM findings WHERE project_id=? AND assignment_id=? AND candidate_id=? AND severity='blocking'", a.projectId, a.id, a.currentCandidateId ?? "")
-            .map((r) => r.finding_id).sort();
+          const blocking = this.#toCorrect(a, a.currentCandidateId ?? "").map((r) => r.finding_id).sort();
           const answered = (o.findingResponses ?? []).map((r) => r.findingId).sort();
           if (JSON.stringify(answered) !== JSON.stringify(blocking)) return rejected("FINDINGS_UNANSWERED", "findingResponses", `a response is required for exactly the blocking findings: ${blocking.join(", ")}`);
         }
@@ -1547,7 +2028,7 @@ export class Engine {
         const delegated = currentDelegation(this.#db, a.projectId, a.id) !== null;
         const waiting = delegated ? permissions(this.#db, a.projectId, a.id).filter((r) => r.disposition === "WAITING" && r.runId === p.runId) : [];
         const pending = delegated ? this.#pending(a) : [];
-        const spent = waiting.length > 0 && this.#consultations(a) >= MAX_CONSULTATIONS;
+        const spent = waiting.length > 0 && this.#emptyConsultations(a) >= EMPTY_CONSULTATIONS;
         // A refusal is the Architect's to look at too: there may be a way on within what was delegated, and the owner is not the one to say so.
         const ask = !spent && waiting.some((r) => this.#eligible(a, r) || this.#advisable(a, r));
         // What the provider refused is nothing the owner could allow: where the Architect is not asked, it just stays refused.
@@ -1555,8 +2036,8 @@ export class Engine {
         const escalate = !ask && owners.length + pending.length > 0;
         return {
           ok: true, event: escalate ? "DECISIONS_ESCALATED" : ask ? "DECISIONS_REQUESTED" : p.step === "IMPLEMENTATION" ? "IMPLEMENTATION_COMPLETED" : "CORRECTION_COMPLETED",
-          blockReason: escalate ? (spent ? "permissions still wait after the decisions one correction cycle may have" : "a permission needs your decision") : undefined,
-          afterCommit: escalate ? () => this.#escalate(a, p.runId, [...pending, ...owners.map((r) => (spent ? { ...r, why: "no more decisions between runs in this cycle" } : r))]) : undefined,
+          blockReason: escalate ? (spent ? "permissions still wait after decisions that allowed nothing" : "a permission needs your decision") : undefined,
+          afterCommit: escalate ? () => this.#escalate(a, p.runId, [...pending, ...owners.map((r) => (spent ? { ...r, why: "the last decisions allowed nothing" } : r))]) : undefined,
           commit: () => {
             const ordinal = (getRow<{ c: number }>(this.#db, "SELECT count(*) c FROM candidates WHERE project_id=? AND assignment_id=?", a.projectId, a.id)?.c ?? 0) + 1;
             const cid = `${a.id}:c${ordinal}`;
@@ -1583,23 +2064,43 @@ export class Engine {
         }
         const ev = evidenceOutside(o.findings);
         if (ev) return rejected("BOUNDARY_VIOLATION", "findings", `evidence file ${ev.ref} is outside the workspace`, "BOUNDARY_VIOLATION");
-        const limitHit = o.verdict === "fail" && a.correctionCycle >= a.maxCorrectionCycles;
-        const event: Event = o.verdict === "pass" ? "REVIEW_PASSED" : limitHit ? "CORRECTION_LIMIT_REACHED" : "REVIEW_FAILED";
+        // A new review says of every requirement how it stands. Records made before this was asked for are read as they are.
+        const problem = reviewChecks(o, reqIds);
+        if (problem) return rejected("CONSISTENCY", "checks", problem);
+        const off = evidenceOutside(o.checks!);
+        if (off) return rejected("BOUNDARY_VIOLATION", "checks", `evidence file ${off.ref} is outside the workspace`, "BOUNDARY_VIOLATION");
         return {
-          ok: true, event,
-          blockReason: limitHit ? `correction limit reached (${a.maxCorrectionCycles} cycle(s)); human intervention required` : undefined,
+          ok: true, event: o.verdict === "pass" ? "REVIEW_PASSED" : "REVIEW_FAILED",
           commit: () => {
             for (const f of o.findings) {
               this.#db.prepare("INSERT INTO findings(project_id,assignment_id,candidate_id,run_id,finding_id,severity,requirement_ids_json,description,evidence_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)")
                 .run(a.projectId, a.id, o.candidateId, p.runId, f.id, f.severity, JSON.stringify(f.requirementIds), f.description, JSON.stringify(f.evidence), this.#now());
             }
           },
-          afterCommit: limitHit ? () => {
-            this.approvals.createRequest({
-              projectId: a.projectId, assignmentId: a.id, kind: "INTERVENTION", requestedDecision: "extend_correction_limit",
-              summary: `Correction limit (${a.maxCorrectionCycles}) reached after review of ${o.candidateId}. Allow one more correction cycle?`, evidence: [{ kind: "log", ref: `run:${p.runId}` }],
-            });
-          } : undefined,
+        };
+      }
+      case "VERIFICATION_BRIEFING": {
+        const parsed = parse("reviewBrief");
+        if ("fail" in parsed) return parsed.fail;
+        const o = parsed.doc;
+        const bad = binding(o);
+        if (bad) return bad;
+        if (o.candidateId !== a.currentCandidateId) return rejected("BINDING", "candidateId", "the instructions are not about the current candidate");
+        return { ok: true, event: "REVIEW_BRIEFED", commit: () => this.#setMeta(BRIEF_KEY(a.projectId, o.candidateId), redact(o.instructions)) };
+      }
+      case "CONTINUATION_DECISION": {
+        const parsed = parse("continuationResult");
+        if ("fail" in parsed) return parsed.fail;
+        const o = parsed.doc;
+        const bad = binding(o);
+        if (bad) return bad;
+        const held = this.#getMeta<Continuation>(CONTINUATION_KEY(a.projectId, a.id));
+        if (!held) return rejected("INTERNAL", "", "there is no unfinished step");
+        // The step is taken up again either way; asking the owner holds it there.
+        return {
+          ok: true, event: held.step === "CORRECTION" ? "CORRECTION_CONTINUED" : "IMPLEMENTATION_CONTINUED",
+          commit: () => this.#setMeta(CONTINUATION_KEY(a.projectId, a.id), { ...held, ...(o.guidance ? { guidance: redact(o.guidance) } : {}), ...(o.next === "owner" ? { stalls: 0, since: 0 } : {}) } satisfies Continuation),
+          afterCommit: o.next === "owner" ? () => { this.#askOwner(this.#require(a.projectId, a.id), p, `The Architect says the unfinished step needs you: ${redact(o.reason)}`); } : undefined,
         };
       }
       case "DELEGATION_DECISION": {
@@ -1619,7 +2120,7 @@ export class Engine {
           // The provider's own refusal is not the Architect's to lift, nor the owner's here.
           const lifted = said.decision === "allow" && r.scope === "provider";
           const disposition = !lifted && (beyond || said.decision === "escalate") ? "ESCALATED" as const : said.decision === "allow" && !lifted ? "ARCHITECT_ALLOWED" as const : "ARCHITECT_REFUSED" as const;
-          return { ...r, disposition, why: `${beyond ? "beyond what the Architect may allow now: " : ""}${said.reason}`.slice(0, 500), instead: disposition === "ARCHITECT_REFUSED" ? said.instruction : undefined };
+          return { ...r, disposition, why: `${beyond ? "beyond what the Architect may allow now: " : ""}${said.reason}`, instead: disposition === "ARCHITECT_REFUSED" ? said.instruction : undefined };
         });
         const allowed = ruled.filter((r) => r.disposition === "ARCHITECT_ALLOWED");
         // A refusal that comes with another way goes back to the Implementer like an allowance does: the owner carries nothing between them.
@@ -1666,23 +2167,34 @@ export class Engine {
           const unmet = o.results.filter(isDefect).map((r) => r.requirementId).join(", ");
           const why = [unmet ? `unmet requirements: ${unmet}` : "", isDefect(o.delivery) ? "the delivery instructions are not right" : ""].filter(Boolean).join("; ");
           // Only what was found wrong is corrected. What could not be looked at is not the Implementer's to repair, and uses no cycle.
-          if (why !== "" && (!o.ownerDecision || a.correctionCycle >= a.maxCorrectionCycles)) return this.#assessmentCorrected(a, p, o, [...reqIds], why);
+          if (why !== "" && (!o.ownerDecision || a.correctionCycle >= bounded(a.maxCorrectionCycles))) {
+            // Either way of differing from the Reviewer is the Architect's right, and is given its reasons. What the Reviewer noted without holding
+            // it against the work is not made a correction without them.
+            const review = this.#reviewOf(a, o.candidateId);
+            const failed = new Set(o.results.filter(isDefect).map((r) => r.requirementId));
+            const promoted = review?.verdict === "pass" && (review.findings ?? []).some((f) => f.severity === "non_blocking" && f.requirementIds.some((id) => failed.has(id)));
+            if (promoted && !o.reviewDisagreement?.trim()) return rejected("MISSING", "reviewDisagreement", "the Reviewer passed this candidate and noted these requirements' findings as non-blocking: say what of each requirement is left unmet and why that stops its acceptance");
+            return this.#assessmentCorrected(a, p, o, [...reqIds], why);
+          }
           // Not verified: what could not be looked at, and what was called unmet without being classed as the work's fault.
           const open = o.results.filter((r) => r.result !== "met" && !isDefect(r));
           const unseen = open.map((r) => r.requirementId).join(", ");
           const unsure = o.delivery && o.delivery.result !== "met" && !isDefect(o.delivery) ? o.delivery : undefined;
           const said = [...open, ...(unsure ? [unsure] : [])].filter((r) => r.result === "unmet").flatMap((r) => r.evidence.map((x) => x.ref)).join("; ");
-          const asked = o.ownerDecision ? `${why ? `architect assessment found ${why}. ` : ""}The Architect says this needs you: ${o.ownerDecision}`
+          const asked = o.ownerDecision ? `${why ? `architect assessment found ${why}. ` : ""}The Architect says this needs you: ${o.ownerDecision} Your options: ${why ? "send its findings to the Implementer once more, " : ""}run the assessment again, or reject the assignment.`
             : `the Architect could not verify${unseen ? ` ${unseen}` : unsure ? " the delivery instructions" : " the work"}: ${o.accessProblem ?? (said || "it did not say why")} This is not a fault found in the work, and no correction cycle was used. Put it right first, then run the assessment again.`;
           // Running it again is offered only while the assignment has a run left for it: an offer that could only end it is not made.
-          const max = this.registry.requireProject(a.projectId).config.maxAgentRuns;
+          const max = bounded(effectivePolicy(this.#db, this.registry.requireProject(a.projectId)).maxAgentRuns);
           const left = max - a.runCount;
+          const runs = !Number.isFinite(max) ? "no run limit applies" : `${left} of the assignment's ${max} runs are left`;
           return {
-            ok: true, event: "ASSESSMENT_FAILED", blockReason: (left > 0 ? asked : `The assignment has used all its ${max} runs, so it cannot be assessed again. ${asked}`).slice(0, 500),
+            ok: true, event: "ASSESSMENT_FAILED", blockReason: (left > 0 ? asked : `The assignment has used all its ${max} runs, so it cannot be assessed again. ${asked}`),
             commit: () => this.#setMeta(UNVERIFIED_KEY(p.runId), true),
-            afterCommit: left > 0 ? () => this.#retryRequest(a, p, `Retry ARCHITECT_ASSESSMENT? ${left} of the assignment's ${max} runs are left. ${asked}`) : undefined,
+            afterCommit: left > 0 ? () => this.#retryRequest(a, p, `Retry ARCHITECT_ASSESSMENT? ${runs}. ${asked}`) : undefined,
           };
         }
+        // The Architect may disagree with the Reviewer, and says why: the owner decides with both in front of them.
+        if (this.#reviewOf(a, o.candidateId)?.verdict === "fail" && !o.reviewDisagreement?.trim()) return rejected("MISSING", "reviewDisagreement", "the Reviewer failed this candidate and you pass it: say why its findings do not stand against the requirements");
         return {
           ok: true, event: "ASSESSMENT_PASSED", commit: () => {},
           afterCommit: () => {
@@ -1690,7 +2202,7 @@ export class Engine {
             if (!c) throw new NexusError("INTERNAL", "assessed candidate is missing");
             this.approvals.createRequest({
               projectId: a.projectId, assignmentId: a.id, kind: "ACCEPTANCE", requestedDecision: "accept_candidate", candidate: c,
-              summary: `Accept candidate ${c.id}? Independent review passed and the architect's assessment is complete. Only the owner can accept.`,
+              summary: this.#acceptanceSummary(a, c.id, o),
               evidence: [{ kind: "note", ref: `verification:${p.runId}` }],
             });
           },

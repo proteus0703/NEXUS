@@ -49,7 +49,7 @@ test("architect panel: instructions, requirement snapshot, architect sessions an
   assert.ok(p.instructions, "an approved plan exists");
   assert.equal(p.instructions.tasks.length, 3);
   assert.deepEqual(p.instructions.tasks[0]!.requirementIds, ["R-1"]);
-  assert.deepEqual(p.runs.map((r) => r.step), ["ARCHITECTURE_ASSESSMENT", "ARCHITECT_ASSESSMENT"]);
+  assert.deepEqual(p.runs.map((r) => r.step), ["ARCHITECTURE_ASSESSMENT", "VERIFICATION_BRIEFING", "ARCHITECT_ASSESSMENT", "VERIFICATION_BRIEFING", "ARCHITECT_ASSESSMENT"]);
   assert.ok(p.runs.every((r) => r.role === "architect" && r.status === "completed"));
   assert.ok(p.sessions.every((s) => s.role === "architect" && s.adapter === "simulated"));
   assert.ok(p.runs[0]!.output && typeof p.runs[0]!.output === "object", "session output is available");
@@ -76,9 +76,8 @@ test("reviewer panel: findings, verdicts, verification history and candidates", 
   assert.equal(p.findings.length, 1);
   assert.equal(p.findings[0]!.severity, "blocking");
   assert.deepEqual(p.findings[0]!.requirementIds, ["R-1"]);
-  assert.equal(p.verification.length, 1);
-  assert.equal(p.verification[0]!.overall, "pass");
-  assert.deepEqual(p.verification[0]!.results.map((r) => r.result), ["met", "met", "met"]);
+  assert.deepEqual(p.verification.map((v) => v.overall), ["fail", "pass"]);
+  assert.deepEqual(p.verification[1]!.results.map((r) => r.result), ["met", "met", "met"]);
   assert.equal(p.candidates.length, 2);
 });
 
@@ -90,7 +89,7 @@ test("control panel: status, transitions, requests, decisions, approval, control
   assert.equal(c.assignment.unrecoveredRun, false);
   assert.equal(c.halted, null);
   assert.deepEqual(c.snapshot, { id: "DEMO-1:S1", version: 1, digest: c.snapshot.digest, frozenAt: c.snapshot.frozenAt, requirementCount: 3 });
-  assert.deepEqual(c.transitions.map((t) => t.to), ["ARCHITECTURE_ASSESSMENT", "REQUIREMENTS_APPROVAL", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "AWAITING_OWNER_APPROVAL"]);
+  assert.deepEqual(c.transitions.map((t) => t.to), ["ARCHITECTURE_ASSESSMENT", "REQUIREMENTS_APPROVAL", "IMPLEMENTATION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "CORRECTION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "AWAITING_OWNER_APPROVAL"]);
   assert.ok(c.transitions.every((t, i) => i === 0 || t.seq > c.transitions[i - 1]!.seq));
   assert.deepEqual(c.requests.map((r) => [r.requestedDecision, r.status]), [["approve_requirements", "approved"], ["accept_candidate", "pending"]]);
   assert.ok(c.decisions.length >= 1 && c.decisions.every((d) => d.assurance === "synthetic" && d.principalId === "ui-synthetic-owner"));
@@ -173,7 +172,7 @@ const assignmentIn = (state: Assignment["state"], extra: Partial<Assignment> = {
 const base = { halted: false, openRequest: null, unrecoveredRun: false, running: false, confirmable: false };
 
 test("controls per state match the workflow's published rules (independent table)", () => {
-  const pausable = new Set(["ASSIGNED", "ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "ARCHITECT_ASSESSMENT", "DELEGATION_DECISION", "REQUIREMENTS_APPROVAL", "AWAITING_OWNER_APPROVAL"]);
+  const pausable = new Set(["ASSIGNED", "ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "CORRECTION", "ARCHITECT_ASSESSMENT", "DELEGATION_DECISION", "CONTINUATION_DECISION", "REQUIREMENTS_APPROVAL", "AWAITING_OWNER_APPROVAL"]);
   for (const s of STATES) {
     const c = deriveControls({ ...base, assignment: assignmentIn(s) });
     assert.equal(c.start, s === "ASSIGNED", `start in ${s}`);

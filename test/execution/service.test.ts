@@ -62,8 +62,8 @@ test("a real defect is built, found in the browser, corrected, verified and put 
   assert.equal(a.state, "AWAITING_OWNER_APPROVAL", JSON.stringify(w.engine.history(p.id, p.assignment)!.runs.map((r) => [r.step, r.status, r.error])));
 
   const h = w.engine.history(p.id, p.assignment)!;
-  assert.deepEqual(h.runs.map((r) => r.step), ["ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"]);
-  assert.equal(h.findings.length, 1, "exactly the blank-name defect");
+  assert.deepEqual(h.runs.map((r) => r.step), ["ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "CORRECTION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"]);
+  assert.equal(h.findings.length, 2, "the blank-name defect, found by the Reviewer and judged by the Architect");
   assert.deepEqual(h.findings[0]!.requirementIds, ["R-2"]);
   assert.match(h.findings[0]!.description, /Hello, {2,}!|Hello,\s+!/, "the finding quotes what the page really showed");
   assert.match(readFileSync(join(p.root, "src", "greet.js"), "utf8"), /trim\(\)/);

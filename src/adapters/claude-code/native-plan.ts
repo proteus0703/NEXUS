@@ -17,6 +17,7 @@ import type { LaunchPlan, StreamLimits } from "./contract.ts";
 import { buildPrompt } from "./launch-plan.ts";
 import { DEFAULT_LIMITS, isStrictlyInside, LIMIT_CAPS, MANDATORY_ENV_SCRUB, POLICY_CAPS } from "./policy.ts";
 import { isAbsolute } from "node:path";
+import { STEP_TIME_CEILING_MS } from "../../steptime.ts";
 import { nativeReadsOnly, nativeToolName, NATIVE_PERMISSION_MODES, NATIVE_WRITING_TOOLS } from "../../capabilities/connection.ts";
 
 export { NATIVE_PERMISSION_MODES };
@@ -49,7 +50,8 @@ export interface NativePolicy {
   /** The MCP configuration that makes that tool available: a file NEXUS wrote for this run. */
   mcpConfigPath: string | null;
   model: string;
-  maxTurns: number; maxBudgetUsd: number; timeoutMs: number;
+  /** Absent: the program is given no turn limit, its own default. */
+  maxTurns?: number; maxBudgetUsd: number; timeoutMs: number;
   /** Where the work is: a project folder strictly inside this one. */
   workspaceRoot: string;
   /** The reasoning setting NEXUS decided for this run, in the provider's word; absent: the program's own. */
@@ -91,8 +93,9 @@ export function validateNativePolicy(input: unknown): NativeCheck {
   if (p.permissionPromptTool !== null && typeof p.permissionPromptTool !== "string") fail("PROMPT_TOOL", "permissionPromptTool must be a string or null");
   if (p.permissionPromptTool !== null && (typeof p.mcpConfigPath !== "string" || !isAbsolute(p.mcpConfigPath))) fail("MCP_CONFIG", "the approval tool needs the absolute path of the MCP configuration NEXUS wrote");
   if (typeof p.model !== "string" || !MODEL.test(p.model)) fail("MODEL", "model must be one explicit alias or id");
-  if (!within(p.maxTurns, 1, 200, true)) fail("BOUND", "maxTurns must be an integer in 1..200");
-  if (!within(p.timeoutMs, POLICY_CAPS.minTimeoutMs, 4 * 60 * 60_000, true)) fail("BOUND", `timeoutMs must be an integer in ${POLICY_CAPS.minTimeoutMs}..${4 * 60 * 60_000}`);
+  if (p.maxTurns !== undefined && !within(p.maxTurns, 1, Number.MAX_SAFE_INTEGER, true)) fail("BOUND", "maxTurns must be a whole number of at least 1, or absent");
+  // The same ceiling as the owner's time settings (steptime.ts): a lower one here would refuse a launch those allow.
+  if (!within(p.timeoutMs, POLICY_CAPS.minTimeoutMs, STEP_TIME_CEILING_MS, true)) fail("BOUND", `timeoutMs must be an integer in ${POLICY_CAPS.minTimeoutMs}..${STEP_TIME_CEILING_MS}`);
   if (!within(p.maxBudgetUsd, Number.MIN_VALUE, 50, false)) fail("BOUND", "maxBudgetUsd must be > 0 and <= 50");
   if (typeof p.workspaceRoot !== "string" || !isAbsolute(p.workspaceRoot)) fail("WORKSPACE", "workspaceRoot must be an absolute path");
   // Standard Mode leaves the provider's sign-in where the provider keeps it: a redirected settings folder would be a sign-in NEXUS manages.
@@ -102,7 +105,7 @@ export function validateNativePolicy(input: unknown): NativeCheck {
   else {
     const l = p.limits as Record<string, unknown>;
     for (const key of Object.keys(l)) if (!(key in LIMIT_CAPS)) fail("UNKNOWN_KEY", `unknown limit "${key.slice(0, 40)}"`);
-    for (const [key, cap] of Object.entries(LIMIT_CAPS)) if (!within(l[key], 1, cap, true)) fail("BOUND", `limits.${key} must be an integer in 1..${cap}`);
+    for (const [key, cap] of Object.entries(LIMIT_CAPS)) if (!((key === "maxEvents" || key === "maxTotalBytes") && l[key] === undefined) && !within(l[key], 1, cap, true)) fail("BOUND", `limits.${key} must be an integer in 1..${cap}`);
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, policy: p as unknown as NativePolicy };
 }
@@ -117,7 +120,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export function standardPolicy(workspaceRoot: string, over: Partial<NativePolicy> & Pick<NativePolicy, "model" | "allowedTools">): NativePolicy {
   return {
     executable: "claude", permissionMode: "default", disallowedTools: [], permissionPromptTool: "mcp__nexus__approve", mcpConfigPath: null,
-    maxTurns: 40, maxBudgetUsd: 5, timeoutMs: 30 * 60_000, workspaceRoot, envAllow: [...BASE_ENV], envScrub: [...MANDATORY_ENV_SCRUB],
+    maxBudgetUsd: 5, timeoutMs: 30 * 60_000, workspaceRoot, envAllow: [...BASE_ENV], envScrub: [...MANDATORY_ENV_SCRUB],
     configDir: null, limits: { ...DEFAULT_LIMITS }, ...over,
   };
 }
@@ -129,7 +132,7 @@ export function buildNativeLaunchPlan(req: AgentRequest, policyInput: NativePoli
   if (req.role === "architect") return refuse("UNSUPPORTED_STEP", `the Claude Code adapter does not handle ${req.step}`);
   if (!UUID.test(cliSessionId)) return refuse("PLAN_REFUSED", "the CLI session id must be a UUID");
   if (!isStrictlyInside(policy.workspaceRoot, req.context.workspaceRoot) && policy.workspaceRoot !== req.context.workspaceRoot) return refuse("PLAN_REFUSED", "the request's workspace is not the policy's");
-  if (!Number.isInteger(req.maxTurns) || req.maxTurns < 1) return refuse("PLAN_REFUSED", "the request's turn bound must be an integer >= 1");
+  if (req.maxTurns !== undefined && (!Number.isInteger(req.maxTurns) || req.maxTurns < 1)) return refuse("PLAN_REFUSED", "the request's turn bound must be an integer >= 1");
   if (req.role === "reviewer") {
     // An allow-list, not a deny-list: a reviewer reads, and every other tool is refused whatever it is called.
     const writes = policy.allowedTools.filter((r) => !nativeReadsOnly(r));
@@ -137,7 +140,8 @@ export function buildNativeLaunchPlan(req: AgentRequest, policyInput: NativePoli
   }
   const stdin = buildPrompt(req as AgentRequest & { role: "implementer" | "reviewer" });
   if (stdin.length > policy.limits.maxPromptChars) return refuse("PLAN_REFUSED", "the prompt exceeds the policy limit");
-  const turns = Math.min(req.maxTurns, policy.maxTurns);
+  const least = Math.min(req.maxTurns ?? Number.POSITIVE_INFINITY, policy.maxTurns ?? Number.POSITIVE_INFINITY);
+  const turns = Number.isFinite(least) ? least : undefined;
   const args = nativeArgs(policy, req.role, cliSessionId, turns, jsonSchemaFor(req.role, req.step, req.context.delivery));
   return {
     ok: true,
@@ -154,7 +158,7 @@ export function buildNativeLaunchPlan(req: AgentRequest, policyInput: NativePoli
  * Flags the vendor's documentation names but the installed program's `--help` (2.1.353, read 2026-12-21) does not list: `--max-turns`
  * and `--permission-prompt-tool`. The others are in the help. All of them are confirmed by the qualification procedure before a run depends on them.
  */
-export const NATIVE_UNVERIFIED_FLAGS: string[] = ["--max-turns", "--permission-prompt-tool", "--no-session-persistence", "--effort", "--tools"];
+export const NATIVE_UNVERIFIED_FLAGS: string[] = ["--max-turns", "--permission-prompt-tool", "--resume", "--effort", "--tools"];
 
 /** The arguments of one native launch from a checked policy. The task goes to the program's standard input, never here. */
 /**
@@ -168,7 +172,7 @@ export const NATIVE_FIXED_ENV: Readonly<Record<string, string>> = { ENABLE_CLAUD
  */
 export const NATIVE_FOLDER_ENV: Readonly<Record<string, string>> = { CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" };
 
-export function nativeArgs(policy: NativePolicy, role: string, cliSessionId: string, turns: number, schema?: unknown, verifies = false): string[] {
+export function nativeArgs(policy: NativePolicy, role: string, cliSessionId: string, turns: number | undefined, schema?: unknown, verifies = false, resume = false): string[] {
   // A role that only reads keeps the reading rules; its writing tools are denied outright, so that the program refuses them itself too.
   const reads = role !== "implementer";
   const allowed = reads ? policy.allowedTools.filter(nativeReadsOnly) : policy.allowedTools;
@@ -179,7 +183,8 @@ export function nativeArgs(policy: NativePolicy, role: string, cliSessionId: str
   const mode = policy.permissionMode === "default" ? "manual" : policy.permissionMode;
   return [
     "-p", "--output-format", "stream-json", "--verbose",
-    "--session-id", cliSessionId,
+    // The conversation is kept by the program, so that this role's later steps are follow-ups in it.
+    resume ? "--resume" : "--session-id", cliSessionId,
     "--permission-mode", mode,
     ...(policy.permissionPromptTool === null ? [] : ["--permission-prompt-tool", policy.permissionPromptTool]),
     // Only the integrations the owner selected for the project are offered: the MCP servers of NEXUS's own configuration, if any, and no others (not
@@ -194,8 +199,9 @@ export function nativeArgs(policy: NativePolicy, role: string, cliSessionId: str
     ...(denied.length === 0 ? [] : ["--disallowedTools", denied.join(",")]),
     "--model", policy.model,
     ...(policy.effort === undefined ? [] : ["--effort", policy.effort]),
-    "--no-session-persistence",
-    "--max-budget-usd", String(policy.maxBudgetUsd), "--max-turns", String(turns),
+    "--max-budget-usd", String(policy.maxBudgetUsd),
+    // With no turn limit set the program is given none.
+    ...(turns === undefined ? [] : ["--max-turns", String(turns)]),
     ...(schema === undefined ? [] : ["--json-schema", JSON.stringify(schema)]),
   ];
 }

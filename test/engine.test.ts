@@ -1,7 +1,7 @@
+import { simulatedChecks } from "../src/simulated.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { DEFAULT_CONFIG, PROGRAM_TURN_LIMIT } from "../src/registry.ts";
+import { DEFAULT_CONFIG } from "../src/registry.ts";
 import { hasCode as code, count as countWhere, oneRow } from "../testkit/helpers.ts";
 import { rig, answer, drive, type RigOptions } from "../testkit/rig.ts";
 import type { AgentRequest, AgentResponse } from "../src/agents.ts";
@@ -24,7 +24,7 @@ test("happy path stops at owner approval; a passing review is not acceptance", a
   answer(r.engine, r.projectId, a.id);
   cur = await r.engine.runToWait(r.projectId, a.id);
   assert.equal(cur.state, "AWAITING_OWNER_APPROVAL");
-  assert.deepEqual(states(r, a.id), ["ARCHITECTURE_ASSESSMENT", "REQUIREMENTS_APPROVAL", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "AWAITING_OWNER_APPROVAL"]);
+  assert.deepEqual(states(r, a.id), ["ARCHITECTURE_ASSESSMENT", "REQUIREMENTS_APPROVAL", "IMPLEMENTATION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "AWAITING_OWNER_APPROVAL"]);
   assert.notEqual(cur.state, "ACCEPTED");
   const again = await r.engine.step(r.projectId, a.id);
   assert.equal(again.ran, false, "nothing runs while awaiting the owner");
@@ -49,20 +49,20 @@ test("requirements approval is bound: the plan must be approved before implement
   assert.equal(r.engine.get(r.projectId, a.id)!.state, "REQUIREMENTS_APPROVAL");
 });
 
-test("review failure, correction by the same implementer session, and a fresh reviewer session on re-review", async () => {
+test("review failure, correction by the same implementer session, and re-review in the Reviewer's own session", async () => {
   const r = rig({ rev: { verdicts: ["fail", "pass"] } });
   const a = r.create();
   const cur = await drive(r, a.id, "AWAITING_OWNER_APPROVAL");
   assert.equal(cur.state, "AWAITING_OWNER_APPROVAL");
-  assert.deepEqual(states(r, a.id).slice(2), ["IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "AWAITING_OWNER_APPROVAL"]);
+  assert.deepEqual(states(r, a.id).slice(2), ["IMPLEMENTATION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "CORRECTION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "AWAITING_OWNER_APPROVAL"]);
   const sessions = r.engine.history(r.projectId, a.id)!.sessions;
   const roles = (x: string) => sessions.filter((s) => s.role === x).length;
   assert.equal(roles("implementer"), 1, "implementer keeps one session across correction");
-  assert.equal(roles("reviewer"), 2, "each independent review gets its own reviewer session");
+  assert.equal(roles("reviewer"), 1, "the Reviewer keeps a session of its own across reviews, apart from the other roles'");
   assert.equal(roles("architect"), 1);
   assert.equal(count(r, "candidates"), 2);
   assert.equal(r.engine.get(r.projectId, a.id)!.currentCandidateId, `${a.id}:c2`);
-  assert.equal(count(r, "findings", "severity='blocking'"), 1);
+  assert.equal(count(r, "findings", "severity='blocking'"), 2, "the Reviewer's finding and the Architect's judgement of it");
   assert.equal(r.engine.get(r.projectId, a.id)!.correctionCycle, 1);
 });
 
@@ -150,17 +150,16 @@ test("a retry after malformed output is bounded by maxStepAttempts", async () =>
   assert.equal(r.engine.get(r.projectId, a.id)!.state, "BLOCKED");
   answer(r.engine, r.projectId, a.id);
   const cur = await r.engine.runToWait(r.projectId, a.id);
-  assert.equal(cur.state, "FAILED");
-  assert.equal(r.implementer.calls, 2);
+  assert.equal(cur.state, "BLOCKED", "the approval gave one attempt more, which is used too: the owner is asked, and nothing is ended");
+  assert.equal(r.implementer.calls, 3, "one repair within the limit, then the one the owner approved");
 });
 
-test("a retry can succeed after a transient malformed output", async () => {
+test("a transient malformed output is repaired without the owner", async () => {
   const r = rig({ impl: { override: (req, n) => (req.step === "IMPLEMENTATION" && n === 0 ? { status: "completed", turns: 1, output: { nope: 1 } } : undefined) } });
   const a = r.create();
-  await drive(r, a.id, "AWAITING_OWNER_APPROVAL");
-  answer(r.engine, r.projectId, a.id);
-  const cur = await r.engine.runToWait(r.projectId, a.id);
+  const cur = await drive(r, a.id, "AWAITING_OWNER_APPROVAL");
   assert.equal(cur.state, "AWAITING_OWNER_APPROVAL");
+  assert.equal(r.implementer.calls, 2);
 });
 
 test("an agent that reports itself blocked blocks the workflow with its reason", async () => {
@@ -186,11 +185,7 @@ test("an agent that reports failure, or throws, fails the assignment", async () 
   }
 });
 
-test("task execution is bounded: turns, wall-clock time and total agent runs", async () => {
-  const turns = rig({ impl: { override: (req) => (req.step === "IMPLEMENTATION" ? { status: "completed", turns: 999, output: {} } : undefined) }, config: { maxTurnsPerRun: 5 } });
-  const t = turns.create();
-  assert.equal((await drive(turns, t.id, "AWAITING_OWNER_APPROVAL")).state, "FAILED");
-
+test("task execution is bounded: wall-clock time and total agent runs, and neither ends the assignment", async () => {
   const slow = rig({ impl: { delayMs: 200 }, config: { runTimeoutMs: 30 } });
   const s = slow.create();
   assert.equal((await drive(slow, s.id, "AWAITING_OWNER_APPROVAL")).state, "BLOCKED"); // and waits for the owner
@@ -199,7 +194,7 @@ test("task execution is bounded: turns, wall-clock time and total agent runs", a
 
   const runs = rig({ rev: { verdicts: ["fail", "fail", "fail", "fail"] }, config: { maxAgentRuns: 4, maxCorrectionCycles: 5 } });
   const x = runs.create();
-  assert.equal((await drive(runs, x.id, "AWAITING_OWNER_APPROVAL")).state, "FAILED");
+  assert.notEqual((await drive(runs, x.id, "AWAITING_OWNER_APPROVAL")).state, "FAILED", "the run limit holds the work, it does not end it");
   assert.equal(runs.architect.calls + runs.implementer.calls + runs.reviewer.calls, 4);
 });
 
@@ -235,7 +230,7 @@ function goodReport(req: AgentRequest): ImplementationReport {
 function reviewPass(req: AgentRequest): ReviewFindings {
   // For a request that is not a review (a deliberately misrouted document) the candidate id is simply a plausible one.
   const candidateId = req.step === "INDEPENDENT_REVIEW" ? req.input.candidateId : `${req.assignmentId}:c1`;
-  return { schema: "nexus.review-findings/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId, verdict: "pass", findings: [] };
+  return { schema: "nexus.review-findings/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId, verdict: "pass", findings: [], checks: simulatedChecks(req.context.requirements, []) };
 }
 function planFrom(req: AgentRequest): ImplementationAssignment {
   if (req.step !== "ARCHITECTURE_ASSESSMENT") throw new Error(`planFrom needs an architecture request, got ${req.step}`);
@@ -396,10 +391,10 @@ test("every session has a distinct identifier and every run is recorded", async 
   await drive(r, a.id, "AWAITING_OWNER_APPROVAL");
   const h = r.engine.history(r.projectId, a.id)!;
   assert.equal(new Set(h.sessions.map((s) => s.id)).size, h.sessions.length);
-  assert.equal(h.runs.length, 6, "plan, implement, review, correct, re-review, assess");
+  assert.equal(h.runs.length, 9, "plan, implement, brief, review, assess, correct, brief, re-review, assess");
   assert.ok(h.runs.every((x) => x.status === "completed" && x.startedAt && x.endedAt));
   assert.ok(h.sessions.every((s) => s.adapter === "simulated"));
-  assert.ok(h.requests.length === 2 && h.findings.length === 1 && h.candidates.length === 2);
+  assert.ok(h.requests.length === 2 && h.findings.length === 2 && h.candidates.length === 2);
 });
 
 test("history reports the full engineering record for an assignment", async () => {
@@ -414,16 +409,12 @@ test("history reports the full engineering record for an assignment", async () =
   assert.ok(h.decisions.every((d) => d.assurance === "synthetic"));
 });
 
-// Found preparing Q7: a provider's own program is started with a limit of PROGRAM_TURN_LIMIT turns. A new project must accept a run of that
-// length; with a lower bound the engine refused work the program had been allowed to finish, and ended the assignment.
-test("a new project accepts a run of as many turns as a provider's program is started with, and refuses one turn more", async () => {
-  assert.equal(DEFAULT_CONFIG.maxTurnsPerRun, PROGRAM_TURN_LIMIT);
-  assert.match(readFileSync(new URL("../src/runner/service.ts", import.meta.url), "utf8"), /maxTurns: PROGRAM_TURN_LIMIT,/, "the launch and the bound are the same number");
-  for (const [turns, expected] of [[PROGRAM_TURN_LIMIT, "AWAITING_OWNER_APPROVAL"], [PROGRAM_TURN_LIMIT + 1, "FAILED"]] as const) {
-    const r = rig();
-    assert.equal(r.engine.registry.getProject(r.projectId)!.config.maxTurnsPerRun, PROGRAM_TURN_LIMIT);
-    const run = r.implementer.run.bind(r.implementer);
-    r.implementer.run = async (...args) => ({ ...(await run(...args)), turns });
-    assert.equal((await drive(r, r.create().id, "AWAITING_OWNER_APPROVAL")).state, expected, `${turns} turns`);
-  }
+// Found preparing Q7: with a bound lower than what the program was started with, the engine refused finished work and ended the assignment
+// (and did so again in NEXUS-L02, 77 reported turns against 40). A finished answer is now judged for what it is, however many turns it reports.
+test("a new project sets no turn limit, and a finished answer is not refused for the turns it reports", async () => {
+  assert.equal(DEFAULT_CONFIG.maxTurnsPerRun, null);
+  const r = rig();
+  const run = r.implementer.run.bind(r.implementer);
+  r.implementer.run = async (...args) => ({ ...(await run(...args)), turns: 77 });
+  assert.equal((await drive(r, r.create().id, "AWAITING_OWNER_APPROVAL")).state, "AWAITING_OWNER_APPROVAL");
 });

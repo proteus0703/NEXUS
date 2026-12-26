@@ -23,7 +23,7 @@ export const ROLE_NAME = { architect: "Architect", implementer: "Implementer", r
 /** @type {Record<string, Role>} */
 const STEP_ROLE = {
   ARCHITECTURE_ASSESSMENT: "architect", ARCHITECT_ASSESSMENT: "architect", IMPLEMENTATION: "implementer",
-  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect",
+  CORRECTION: "implementer", INDEPENDENT_REVIEW: "reviewer", DELEGATION_DECISION: "architect", CONTINUATION_DECISION: "architect", VERIFICATION_BRIEFING: "architect",
 };
 
 /** Order of things that carry the same timestamp. */
@@ -86,6 +86,18 @@ function candidateBefore(m, at) {
 /** @param {Array<Record<string, unknown>>} findings */
 const findingList = (findings) => findings.map((f) => `- **${str(f.severity).replace("_", "-")}** (${ids(f.requirementIds)}): ${str(f.description)}`).join("\n");
 
+/** A review's reply: its verdict and findings, then how each requirement stood and what was not checked. @param {Record<string, unknown>} o */
+export function reviewText(o) {
+  const findings = rows(o.findings);
+  const blocking = findings.filter((f) => f.severity === "blocking").length;
+  const lead = o.verdict === "pass" ? "**Passed.**" : `**Not passed.** ${count(blocking, "blocking finding")}.`;
+  const said = findings.length ? `${lead}\n\n${findingList(findings)}` : `${lead} No findings.`;
+  if (!Array.isArray(o.checks)) return `${said}\n\nNo check of each requirement was recorded for this review.`;
+  const checks = rows(o.checks).map((k) => `**${str(k.requirementId)}: ${str(k.result)}.** ${str(k.method)}\n\n${cited(k.evidence)}`);
+  const missed = Array.isArray(o.notPerformed) ? o.notPerformed.filter((n) => typeof n === "string") : [];
+  return [said, "The Reviewer's own account of each requirement:", ...checks, ...(missed.length ? [`**Not checked:**\n\n${missed.map((n) => `- ${n}`).join("\n")}`] : [])].join("\n\n");
+}
+
 /** What one role was given when a run started, or null for a repeat attempt. @param {AssignmentModel} m @param {RunView} run @returns {Omit<Item, "key" | "at" | "kind" | "tone"> | null} */
 function handover(m, run) {
   if (run.attempt > 1) return null;
@@ -101,6 +113,8 @@ function handover(m, run) {
     const asked = (run.asked ?? []).map((c) => `- ${c}`).join("\n");
     return { from: "implementer", title: "Permissions waiting", text: asked || "Permissions wait for a decision." };
   }
+  if (run.step === "VERIFICATION_BRIEFING") return { from: "implementer", title: "Ready for review", text: "The work is reported. Please say what the Reviewer is to verify." };
+  if (run.step === "CONTINUATION_DECISION") return { from: "implementer", title: "Unfinished step", text: "Runs of this step reached the turn limit. Please look at how far it got." };
   if (run.step === "CORRECTION") {
     if (run.asked?.length) return { from: "architect", title: "Please continue", text: run.asked.map((c) => `- ${c}`).join("\n") };
     const review = m.panels.reviewer.runs.filter((r) => r.status === "completed" && r.startedAt <= run.startedAt).at(-1);
@@ -136,12 +150,14 @@ function reply(run) {
     const lines = rows(o.decisions).map((d) => `- **${str(d.decision)}**: ${str(d.reason)}`).join("\n");
     return lines || unreadable;
   }
+  if (run.step === "CONTINUATION_DECISION") {
+    const lead = o.next === "continue" ? "**Continue.**" : o.next === "owner" ? "**This needs you.**" : "";
+    return lead ? `${lead} ${str(o.reason)}` : unreadable;
+  }
+  if (run.step === "VERIFICATION_BRIEFING") return str(o.instructions) || unreadable;
   if (run.step === "INDEPENDENT_REVIEW") {
     if (o.verdict !== "pass" && o.verdict !== "fail") return unreadable;
-    const findings = rows(o.findings);
-    const blocking = findings.filter((f) => f.severity === "blocking").length;
-    const lead = o.verdict === "pass" ? "**Passed.**" : `**Not passed.** ${count(blocking, "blocking finding")}.`;
-    return findings.length ? `${lead}\n\n${findingList(findings)}` : `${lead} No findings.`;
+    return reviewText(o);
   }
   if (o.overall !== "pass" && o.overall !== "fail") return unreadable;
   const results = rows(o.results);
@@ -214,6 +230,7 @@ const STATE_LINE = {
   CLEAR_HALT: { text: "Halt cleared.", tone: "" },
   OWNER_ACCEPTED: { text: "Assignment complete.", tone: "done" },
   OWNER_REJECTED: { text: "The assignment was rejected and closed.", tone: "bad", level: "warning" },
+  OWNER_ABANDONED: { text: "The assignment was ended unfinished. It was not accepted.", tone: "bad", level: "warning" },
   BOUND_EXCEEDED: { text: "A limit was reached and the assignment stopped.", tone: "bad", level: "warning" },
   AGENT_FAILED: { text: "The assignment stopped because a step failed.", tone: "bad", level: "error" },
 };
@@ -301,6 +318,7 @@ const STEP_DETAIL = {
   ARCHITECTURE_ASSESSMENT: "Planning the work from the requirements.",
   IMPLEMENTATION: "Building from the approved plan.",
   INDEPENDENT_REVIEW: "Reviewing the candidate independently.",
+  VERIFICATION_BRIEFING: "Preparing the Reviewer's instructions.",
   CORRECTION: "Correcting what the review found.",
   ARCHITECT_ASSESSMENT: "Checking the candidate against the requirements.",
 };
@@ -341,6 +359,7 @@ const EVENT_LINE = {
   ARCHITECTURE_COMPLETED: "Architect finished the plan.",
   REQUIREMENTS_APPROVED: "You approved the requirements and the plan.",
   IMPLEMENTATION_COMPLETED: "Implementer produced a candidate.",
+  REVIEW_BRIEFED: "Architect told the Reviewer what to verify.",
   REVIEW_PASSED: "Reviewer passed the candidate.",
   CORRECTION_COMPLETED: "Implementer submitted a correction.",
   CORRECTION_LIMIT_REACHED: "Correction limit reached.",
@@ -349,6 +368,7 @@ const EVENT_LINE = {
   DELIVERY_REJECTED: "Architect rejected the delivery instructions.",
   OWNER_ACCEPTED: "You accepted the work. Assignment complete.",
   OWNER_REJECTED: "You rejected the assignment.",
+  OWNER_ABANDONED: "You ended the assignment unfinished. It was not accepted.",
   PAUSE: "You paused the work.",
   RESUME: "You resumed the work.",
   HALT: "You halted all work.",
@@ -362,6 +382,11 @@ const EVENT_LINE = {
   UNBLOCK_RETRY: "You allowed a retry.",
   EXTEND_CORRECTION_LIMIT: "You allowed one more correction.",
   ASSESSMENT_CORRECTION: "Architect found requirements not met. Sent back to the Implementer.",
+  LIMIT_REVIEW_REQUESTED: "A step is unfinished at its turn limit. The Architect looks at it.",
+  IMPLEMENTATION_CONTINUED: "The Implementer continues the unfinished step.",
+  CORRECTION_CONTINUED: "The Implementer continues the unfinished correction.",
+  NO_PROGRESS: "The same requirements keep being rejected. Waiting for you.",
+  LIMIT_RECOVERED: "You reopened the assignment.",
   DECISIONS_REQUESTED: "Permissions wait for the Architect's decision.",
   DECISIONS_GRANTED: "Architect allowed what was asked. The Implementer continues.",
   DECISIONS_CLOSED: "Architect decided. The work goes to review.",

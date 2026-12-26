@@ -123,6 +123,12 @@ test("an endless stream is bounded", async () => {
   assert.equal(r.report.code, "PROTOCOL");
 });
 
+test("a long run is not ended for the number of things the program reported", async () => {
+  const long: Step[] = [started(), ...Array.from({ length: 6_000 }, (): Step => ({ type: "model", model: "claude-sonnet-5-5" })), completed()];
+  const r = await run(long, {});
+  assert.equal(r.report.status, "completed", r.report.reason);
+});
+
 test("the provider is told the moment NEXUS stops a run, before abort() returns", async () => {
   const controller = new AbortController();
   const seen: unknown[] = [];

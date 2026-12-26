@@ -43,8 +43,8 @@ const scenarios: Scenario[] = [
     const r = rig({ rev: { verdicts: ["fail", "pass"] } }); const a = r.create();
     await drive(r, a.id, "AWAITING_OWNER_APPROVAL");
     const h = r.engine.history(r.projectId, a.id)!;
-    rec.check("one blocking finding was recorded", h.findings.length === 1 && h.findings[0]?.severity === "blocking");
-    rec.check("the path includes CORRECTION and a second INDEPENDENT_REVIEW", /CORRECTION → INDEPENDENT_REVIEW/.test(trail(r, a.id)));
+    rec.check("the Reviewer's blocking finding and the Architect's judgement of it were recorded", h.findings.length === 2 && h.findings.every((f) => f.severity === "blocking"));
+    rec.check("the path includes CORRECTION and a second INDEPENDENT_REVIEW", /CORRECTION → VERIFICATION_BRIEFING → INDEPENDENT_REVIEW/.test(trail(r, a.id)));
     rec.check("two candidates exist; the owner is asked about the latest", h.candidates.length === 2 && r.engine.approvals.openRequest(r.projectId, a.id)!.candidateId === `${a.id}:c2`);
     rec.check("the assignment waits for the owner", state(r, a.id) === "AWAITING_OWNER_APPROVAL");
     rec.note(trail(r, a.id));

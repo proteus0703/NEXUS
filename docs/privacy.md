@@ -30,7 +30,7 @@ was not a full study, and another version may have others.
 
 ## What is kept, and where
 
-All of it is in NEXUS's own folder, under `var/`:
+NEXUS's records are in its own folder, under `var/`:
 
 - Project names, requirements, assignments, agents' reports, review findings, decisions and a history of state changes.
 - In operational mode, a salted hash of the owner password, the session records, the paired devices and a list of security
@@ -47,7 +47,12 @@ All of it is in NEXUS's own folder, under `var/`:
 - With the desktop icon, `var/desktop`: the program behind the icon, its start options and its log.
 - Branch switches keep the files they replaced, under `exec/switch-kept`.
 
-These are not encrypted. Deleting the folder deletes them. What you type into an agent conversation is not stored.
+- In your own project folder: `.nexus` (temporary files, caches, run folders) and the delivery folder.
+
+Claude Code and Codex also keep transcripts of each run in your Windows profile (`.claude`, `.codex`). NEXUS does not remove
+them, and neither does a project's purge.
+
+These are not encrypted. Deleting NEXUS's folder deletes what is in it, and nothing outside it. What you type into an agent conversation is not stored.
 
 ## Credentials
 

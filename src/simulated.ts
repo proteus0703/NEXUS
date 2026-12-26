@@ -36,7 +36,7 @@ export class SimulatedArchitect extends SimulatedAgent {
   #assessed = 0;
   constructor(agentId: string, opts: SimOptions & { assessments?: Array<"pass" | "fail"> } = {}) {
     super(agentId, opts);
-    this.#assessments = opts.assessments ?? ["pass"];
+    this.#assessments = opts.assessments ?? [];
   }
   protected override respond(req: AgentRequest): AgentResponse {
     if (req.step === "ARCHITECTURE_ASSESSMENT") {
@@ -51,18 +51,29 @@ export class SimulatedArchitect extends SimulatedAgent {
       return { status: "completed", turns: 1, output: plan };
     }
     if (req.step === "ARCHITECT_ASSESSMENT") {
-      const verdict = this.#assessments[Math.min(this.#assessed++, this.#assessments.length - 1)] ?? "pass";
+      // Without a script of its own the stand-in agrees with the Reviewer.
+      const review = (req.input as { review?: { verdict?: string; findings?: Array<{ severity: string; requirementIds: string[] }> } | null }).review;
+      const scripted = this.#assessments[Math.min(this.#assessed++, this.#assessments.length - 1)];
+      const found = new Set(scripted === undefined && review?.verdict === "fail" ? (review.findings ?? []).filter((f) => f.severity === "blocking").flatMap((f) => f.requirementIds) : []);
+      const verdict = scripted ?? (found.size > 0 ? "fail" : "pass");
+      const wanting = (id: string, i: number): boolean => verdict === "fail" && (scripted === undefined ? found.has(id) : i === 0);
       const result: VerificationResult = {
         schema: "nexus.verification-result/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId: req.input.candidateId,
         overall: verdict,
         results: req.input.requirements.map((q, i) => ({
-          requirementId: q.id, result: verdict === "fail" && i === 0 ? "unmet" as const : "met" as const,
-          ...(verdict === "fail" && i === 0 ? { cause: "implementation" as const } : {}),
+          requirementId: q.id, result: wanting(q.id, i) ? "unmet" as const : "met" as const,
+          ...(wanting(q.id, i) ? { cause: "implementation" as const } : {}),
           evidence: [{ kind: "note" as const, ref: `simulated-verification:${q.id}` }],
         })),
         ...(req.context.delivery ? { delivery: { result: "met" as const, evidence: [{ kind: "note" as const, ref: "simulated-verification:delivery" }] } } : {}),
       };
       return { status: "completed", turns: 1, output: result };
+    }
+    if (req.step === "VERIFICATION_BRIEFING") {
+      return { status: "completed", turns: 1, output: { schema: "nexus.review-brief/1", assignmentId: req.assignmentId, sessionId: req.sessionId, candidateId: req.input.candidateId, instructions: "Verify every requirement against what is there." } };
+    }
+    if (req.step === "CONTINUATION_DECISION") {
+      return { status: "completed", turns: 1, output: { schema: "nexus.continuation-result/1", assignmentId: req.assignmentId, sessionId: req.sessionId, next: "continue", reason: "simulated: go on" } };
     }
     // The stand-in allows nothing by itself.
     if (req.step === "DELEGATION_DECISION") {
@@ -120,8 +131,14 @@ export class SimulatedReviewer extends SimulatedAgent {
     }] : [];
     const review: ReviewFindings = {
       schema: "nexus.review-findings/1", assignmentId: req.assignmentId, sessionId: req.sessionId,
-      candidateId: req.input.candidateId, verdict, findings,
+      candidateId: req.input.candidateId, verdict, findings, checks: simulatedChecks(req.input.requirements, findings),
     };
     return { status: "completed", turns: 1, output: review };
   }
 }
+
+/** A stand-in's answer for each requirement, agreeing with its findings. It inspected nothing and says so. */
+export const simulatedChecks = (requirements: ReadonlyArray<{ id: string }>, findings: ReviewFindings["findings"]): NonNullable<ReviewFindings["checks"]> => {
+  const unmet = new Set(findings.filter((f) => f.severity === "blocking").flatMap((f) => f.requirementIds));
+  return requirements.map((r) => ({ requirementId: r.id, result: unmet.has(r.id) ? "unmet" as const : "met" as const, method: "Simulated: nothing was inspected.", evidence: [{ kind: "log" as const, ref: "simulated review" }] }));
+};

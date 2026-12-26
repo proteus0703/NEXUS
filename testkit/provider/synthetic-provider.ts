@@ -153,7 +153,8 @@ async function review(task: Task): Promise<unknown> {
   if (!passing) find("R-3", "The tests do not pass.");
   return {
     schema: "nexus.review-findings/1", assignmentId: task.ids.assignmentId, sessionId: task.ids.sessionId, candidateId: task.input.candidateId,
-    verdict: findings.length === 0 ? "pass" : "fail", findings,
+    verdict: findings.length === 0 ? "pass" : "fail", findings, // Each requirement, as its findings have it.
+    checks: task.requirements.map((r) => ({ requirementId: r.id, result: (findings as Array<{ requirementIds: string[] }>).some((f) => f.requirementIds.includes(r.id)) ? "unmet" : "met", method: "read the source text", evidence: [{ kind: "file", ref: "src/greet.js" }] })),
   };
 }
 
@@ -164,12 +165,18 @@ async function assess(task: Task): Promise<unknown> {
   return {
     schema: "nexus.verification-result/1", assignmentId: task.ids.assignmentId, sessionId: task.ids.sessionId, candidateId: task.input.candidateId,
     overall: met ? "pass" : "fail",
-    results: task.requirements.map((r) => ({ requirementId: r.id, result: met ? "met" : "unmet", ...(met ? {} : { cause: "implementation" }), evidence: [{ kind: "file", ref: "src/greet.js" }] })),
-    ...(task.deliveryRequired === true ? { delivery: { result: met ? "met" : "unmet", ...(met ? {} : { cause: "implementation" }), evidence: [{ kind: "file", ref: "src/greet.js" }] } } : {}),
+    // The one defect this program can leave behind is the blank name, which is R-2's.
+    results: task.requirements.map((r) => { const ok = met || r.id !== "R-2"; return { requirementId: r.id, result: ok ? "met" : "unmet", ...(ok ? {} : { cause: "implementation" }), evidence: [{ kind: "file", ref: "src/greet.js" }] }; }),
+    ...(task.deliveryRequired === true ? { delivery: { result: "met", evidence: [{ kind: "file", ref: "src/greet.js" }] } } : {}),
   };
 }
 
+async function brief(task: Task): Promise<unknown> {
+  return { schema: "nexus.review-brief/1", assignmentId: task.ids.assignmentId, sessionId: task.ids.sessionId, candidateId: task.input.candidateId, instructions: "Verify every requirement against what is there." };
+}
+
 const STEPS: Record<string, (task: Task) => Promise<unknown>> = {
+  VERIFICATION_BRIEFING: brief,
   ARCHITECTURE_ASSESSMENT: plan, IMPLEMENTATION: build, CORRECTION: build, INDEPENDENT_REVIEW: review, ARCHITECT_ASSESSMENT: assess,
   // A connection check: the handshake and nothing else.
   PROBE: async () => ({ checked: true }),

@@ -19,6 +19,7 @@ import { NexusError } from "../errors.ts";
 import { effectiveLimits, readLimitSetting, writeLimitSetting, type LimitLevel } from "../isolation/limits.ts";
 import { NETWORK_SCOPES, type ScopeRule } from "../isolation/network.ts";
 import type { ResourcePolicy } from "../isolation/types.ts";
+import { completeKey, completeName, deliveredKey, deliveryNotes, excludeFromGit, publish, purge, purgePlan, storageReport, type Delivered, type PurgeItem, type Purged, type StorageReport } from "../runner/storage.ts";
 import { readJson, writeJson } from "../workspace/config.ts";
 import { findGit } from "./discovery.ts";
 import { fixtureAgent, template } from "./fixtures.ts";
@@ -130,7 +131,10 @@ export class ExecutionService {
 
   /** Ends browsers a killed NEXUS left behind and removes their profiles. Only ones inside this service's own folder. */
   recoverBrowsers(): Promise<BrowserRecovery> {
-    return recoverBrowsers({ runsDir: join(this.host.root, "runs"), supervisor: this.supervisor });
+    return this.host.runFolders().reduce(async (before, runsDir) => {
+      const all = await before, one = await recoverBrowsers({ runsDir, supervisor: this.supervisor });
+      return Object.fromEntries(Object.entries(one).map(([key, value]) => [key, [...(all[key as keyof BrowserRecovery] ?? []), ...value]])) as unknown as BrowserRecovery;
+    }, Promise.resolve({} as BrowserRecovery));
   }
 
   /** A port of the control plane: no agent's server may claim it, so no agent's browser is ever allowed to load it. */
@@ -301,7 +305,83 @@ export class ExecutionService {
 
   removeWorkspace(projectId: string): void {
     this.host.unregisterWorkspace(projectId);
+    // The delivery folder's name, and what was written there, belonged to the folder that was let go.
+    this.#db.prepare("DELETE FROM meta WHERE key IN (?,?)").run(completeKey(projectId), deliveredKey(projectId));
     for (const role of ROLES) writeJson(this.#db, `exec_role:${projectId}:${role}`, { adapter: "simulated", environment: "windows-native" });
+  }
+
+  // A selected project's storage and its delivery (runner/storage.ts).
+
+  /**
+   * The delivery folder's name in a selected project folder, kept once chosen. Null where the project has no selected folder, or a folder of
+   * that name is there that NEXUS did not make: that one is the owner's, stays part of the work, and is never written to.
+   */
+  reserveDelivery(projectId: string, projectName: string): string | null {
+    const root = this.host.workspaceOf(projectId);
+    if (root === null || !this.host.isSelected(projectId) || !existsSync(root)) return null;
+    const kept = readJson<string>(this.#db, completeKey(projectId));
+    const name = kept ?? completeName(projectName);
+    if (!this.host.deliveryFree(projectId, name)) return null;
+    if (kept === null) writeJson(this.#db, completeKey(projectId), name);
+    return name;
+  }
+
+  delivered(projectId: string): Delivered | null { return readJson<Delivered>(this.#db, deliveredKey(projectId)); }
+
+  /**
+   * Builds the delivery folder from accepted work: only where `unchanged` says the project folder still holds what was verified. It calls
+   * no model, and one that failed or was cut off is simply built again. Null where the project has no selected folder.
+   */
+  async deliver(projectId: string, projectName: string, accepted: { assignmentId: string; candidateId: string; unchanged: () => boolean }): Promise<Delivered | null> {
+    const root = this.host.workspaceOf(projectId);
+    if (root === null || !this.host.isSelected(projectId)) return null;
+    const before = this.delivered(projectId);
+    const name = this.reserveDelivery(projectId, projectName);
+    const record: Delivered = {
+      state: "publishing", folder: join(root, name ?? completeName(projectName)), assignmentId: accepted.assignmentId, candidateId: accepted.candidateId,
+      files: before?.files ?? {}, extras: [], at: new Date().toISOString(),
+    };
+    const keep = (patch: Partial<Delivered>): Delivered => { const next = { ...record, ...patch }; writeJson(this.#db, deliveredKey(projectId), next); return next; };
+    try {
+      if (name === null) throw new NexusError("DELIVERY_CONFLICT", `${record.folder} is already there and NEXUS did not make it, or the project folder is not available. Move it away and build the folder again.`);
+      // Listed first, then compared: a file changed after this is caught when its copy is read back.
+      const files = await this.host.workspaceFiles(projectId);
+      if (!accepted.unchanged()) throw new NexusError("DELIVERY_CHANGED", "the project folder no longer holds what was verified and accepted, so no delivery folder was built from it");
+      const written = Object.fromEntries([...files].map(([path, hash]) => [path, [hash]]));
+      // Before the first byte: if this is cut off, what was being written is known to be NEXUS's own.
+      record.files = Object.fromEntries([...new Set([...Object.keys(record.files), ...files.keys()])].map((path) => [path, [...new Set([...(record.files[path] ?? []), ...(written[path] ?? [])])]]));
+      keep({});
+      const { extras } = await publish(root, name, files, before?.files ?? {}, () => { this.host.claimDelivery(projectId, name); excludeFromGit(root, name); });
+      return keep({ state: "complete", files: written, extras, notes: await deliveryNotes(root, files, this.host.storageDir(projectId)) });
+    } catch (e) {
+      // A refusal before anything was written leaves what was on record as NEXUS's as it was.
+      return keep({ state: "failed", ...((e as NexusError).code === "DELIVERY_CONFLICT" ? { files: before?.files ?? {} } : {}), problem: (e as Error).message });
+    }
+  }
+
+  async storage(projectId: string, projectName: string): Promise<StorageReport | null> {
+    const root = this.host.workspaceOf(projectId);
+    if (root === null || !this.host.isSelected(projectId)) return null;
+    return storageReport(root, readJson<string>(this.#db, completeKey(projectId)) ?? completeName(projectName), this.host.storageDir(projectId), join(this.host.root, "evidence", projectId));
+  }
+
+  /** The selected folder whose disposable storage may be purged now: none of its runs open. */
+  purgeableFolder(projectId: string): string {
+    const root = this.host.workspaceOf(projectId);
+    if (root === null || !this.host.isSelected(projectId)) throw new NexusError("WORKSPACE_REQUIRED", "this project has no folder of your own, so it has no development files of its own to purge");
+    if (this.host.activeSessions({ projectId }).length > 0) throw new NexusError("RUN_IN_FLIGHT", "a run is using the project; wait for it to end");
+    return root;
+  }
+
+  /** What Purge development files would delete now, with what each takes up. */
+  purgePlan(projectId: string): Promise<PurgeItem[]> {
+    this.purgeableFolder(projectId);
+    return purgePlan(this.host.storageDir(projectId));
+  }
+
+  purge(projectId: string): Promise<Purged> {
+    this.purgeableFolder(projectId);
+    return purge(this.host.storageDir(projectId));
   }
 
   /** Whether this role's runs go to NEXUS's own fixed scripts: never in the application, whatever an earlier version stored. */

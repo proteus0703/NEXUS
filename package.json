@@ -1,9 +1,9 @@
 {
   "name": "nexus",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "Self-hosted engineering workflow: architect, implementer and reviewer roles run through Claude Code, OpenAI Codex or Ollama under one owner's approval. Engineering preview, not production-ready.",
+  "description": "Self-hosted engineering workflow: architect, implementer and reviewer roles run through Claude Code, OpenAI Codex or Ollama under one owner's approval. Early release, not production-ready.",
   "type": "module",
   "engines": {
     "node": ">=24.24.0"

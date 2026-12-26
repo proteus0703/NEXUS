@@ -15,7 +15,7 @@ test("a confirmation given for some values does not approve others, and is used 
   const r = await signedIn();
   const before = readLimits(r.env.db).maxRunsTotal;
   const { header, summary } = await r.confirmed("limits", { maxRunsTotal: 600 });
-  assert.match(summary.join("\n"), /maxRunsTotal: 500 -> 600/, "the owner is told what would change, from what");
+  assert.match(summary.join("\n"), /maxRunsTotal: not set -> 600/, "the owner is told what would change, from what");
   refusedStepUp(await r.post("limits", { maxRunsTotal: 100_000 }, header));
   refusedStepUp(await r.post("limits", { maxRunsTotal: 600 }, header));
   assert.equal(readLimits(r.env.db).maxRunsTotal, before);

@@ -220,10 +220,10 @@ export const LIMIT_FIELDS = Object.freeze([
   { key: "correctionCycles", label: "Correction cycles per assignment", unit: "", per: 1 },
 ]);
 
-/** A stored value in the unit shown, at most three decimals; nothing when it is not set. @param {string} key @param {number | undefined} value */
+/** A stored value in the unit shown, at most three decimals; nothing when it is not set, "no limit" where there is none (sent as null). @param {string} key @param {number | null | undefined} value */
 export function showLimit(key, value) {
   const per = LIMIT_FIELDS.find((f) => f.key === key)?.per ?? 1;
-  return value === undefined ? "" : String(Math.round((value / per) * 1000) / 1000);
+  return value === undefined ? "" : value === null || !Number.isFinite(value) ? "no limit" : String(Math.round((value / per) * 1000) / 1000);
 }
 
 /**

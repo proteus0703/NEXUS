@@ -58,10 +58,11 @@ test("Codex: the launch is the vendor's non-interactive mode, in its own sandbox
   assert.equal(spec.args.some((a) => /danger|bypass|yolo|full-auto/.test(a)), false);
   assert.deepEqual(seen.asked, [["--version"], ["login", "status"]]);
   // What Codex did not say itself is marked: the model and the mode are what NEXUS asked for, the version and the sign-in what it found out before.
-  assert.deepEqual(events[0], { type: "started", model: "gpt-6.2-sol", runtime: "0.99.1", billing: "subscription", tools: [], foreign: [], permissionMode: "dontAsk", context: ["codex-sandbox:workspace-write"],
+  assert.deepEqual(events[0], { type: "started", model: "gpt-6.2-sol", runtime: "0.99.1", billing: "subscription", tools: [], foreign: [], permissionMode: "dontAsk", context: ["codex-sandbox:workspace-write"], conversation: "0199a213-81c0-7800-8aa1-bbab2a035a53",
     basis: { model: "configured", permissionMode: "configured", runtime: "detected", billing: "detected", tools: "unreported" } });
   assert.deepEqual(events.slice(1), [
-    { type: "foreign-tool", name: "Command" }, { type: "foreign-tool", name: "Edit" },
+    { type: "foreign-tool", name: "Command", callId: "item_1", input: { command: "bash -lc ls" } }, { type: "tool-result", callId: "item_1", ok: true },
+    { type: "foreign-tool", name: "Edit", callId: "item_2", input: {} }, { type: "tool-result", callId: "item_2", ok: true },
     { type: "usage", inputTokens: 24763, outputTokens: 122, costUsdEstimate: null, cachedInputTokens: 24448 },
     { type: "completed", output: { ok: true }, turns: 1 },
   ], "each thing Codex did is reported once, by the rule the owner approved it under");
@@ -75,7 +76,7 @@ test("Codex: an Architect and a Reviewer run in the read-only sandbox, whatever 
     const { adapter, seen } = codexRig(STREAM.filter((l) => !l.includes("file_change")), { role });
     const events = await all(adapter.start({ runId: "R", model: "default", prompt: "p", signal: new AbortController().signal }, noTools).events);
     assert.equal(seen.launches[0]!.args[seen.launches[0]!.args.indexOf("--sandbox") + 1], "read-only", role);
-    assert.deepEqual(events.filter((e) => e.type === "foreign-tool"), [{ type: "foreign-tool", name: "ReadOnlyCommand" }]);
+    assert.deepEqual(events.filter((e) => e.type === "foreign-tool"), [{ type: "foreign-tool", name: "ReadOnlyCommand", callId: "item_1", input: { command: "bash -lc ls" } }]);
   }
   assert.equal(codexSandbox(["ReadOnlyCommand"], "implementer"), "read-only", "an Implementer whose connection only reads stays read-only");
   assert.equal(codexSandbox(["ReadOnlyCommand", "Edit"], "implementer"), "workspace-write");
@@ -326,4 +327,19 @@ test("Ollama under the supervisor: the model's file request is performed by NEXU
     assert.equal(none.code, "LIVE_NOT_AUTHORISED");
     assert.deepEqual(silent.sent, []);
   } finally { await w.cleanup(); }
+});
+
+test("Ollama: a model that stops learning anything new, by repeating or by going round, is stopped; one that goes on learning is not", async () => {
+  const ask = (path: string) => ({ message: { role: "assistant", content: "", tool_calls: [{ function: { name: "read_file", arguments: { path } } }] }, done: true, prompt_eval_count: 1, eval_count: 1 });
+  const done = { message: { role: "assistant", content: "{\"ok\":true}" }, done: true, prompt_eval_count: 1, eval_count: 1 };
+  const run = async (replies: unknown[]) => all(ollamaAdapter({ http: ollamaRig(replies).http }).start({ runId: "R", model: "qwen3:8b", prompt: "the task", signal: new AbortController().signal }, FILES).events);
+  for (const [paths, used] of [[["a", "a", "a", "a", "a", "a"], 4], [["a", "b", "a", "b", "a", "b", "a"], 5], [["a", "b", "c", "a", "b", "c", "a"], 6]] as const) {
+    const looping = await run(paths.map(ask));
+    const last = looping.at(-1)!;
+    assert.equal(last.type, "failed", paths.join());
+    assert.match(last.type === "failed" ? last.reason : "", /nothing new/);
+    assert.equal(looping.filter((e) => e.type === "tool-use").length, used, paths.join());
+  }
+  const working = await run([ask("a"), ask("b"), ask("a"), ask("b"), ask("c"), ask("a"), ask("b"), ask("d"), done]);
+  assert.equal(working.at(-1)!.type, "completed");
 });

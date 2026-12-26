@@ -57,7 +57,7 @@ test("an optional delivery field left empty is absent; an address that cannot be
     assert.deepEqual(errorsOf("implementationReport", report({ delivery: delivery({ address }) })), [], address);
   }
   assert.deepEqual(errorsOf("implementationReport", report({ delivery: delivery({ address: 3000 }) })), [at("TYPE", "address")]);
-  assert.deepEqual(errorsOf("implementationReport", report({ delivery: delivery({ address: "x".repeat(201) }) })), [at("LENGTH", "address")]);
+  assert.deepEqual(errorsOf("implementationReport", report({ delivery: delivery({ address: "x".repeat(201) }) })), [], "no length ceiling; only a local address is ever offered as a link");
   assert.deepEqual(errorsOf("implementationReport", report({ delivery: delivery({ summary: "" }) })), [at("LENGTH", "summary")], "what is required stays required");
 });
 
@@ -112,7 +112,7 @@ test("rejected delivery instructions go back to the Implementer with the reasons
   const a = r.engine.get(r.projectId, end.id)!;
   assert.equal(a.correctionCycle, 1);
   assert.equal(a.snapshotId, r.snapshot!.id, "the approved requirements stand");
-  assert.deepEqual(events(r, end.id).slice(-5), ["REVIEW_PASSED", "DELIVERY_REJECTED", "CORRECTION_COMPLETED", "REVIEW_PASSED", "ASSESSMENT_PASSED"]);
+  assert.deepEqual(events(r, end.id).slice(-6), ["REVIEW_PASSED", "DELIVERY_REJECTED", "CORRECTION_COMPLETED", "REVIEW_BRIEFED", "REVIEW_PASSED", "ASSESSMENT_PASSED"]);
   const [given] = correctionsGiven(r, end.id);
   assert.deepEqual(given!.blockingFindings.map((f) => f.id), ["DELIVERY-1"]);
   assert.match(given!.blockingFindings[0]!.description, new RegExp(WRONG));
@@ -141,7 +141,7 @@ test("an unmet requirement found together with wrong instructions is corrected w
 });
 
 test("the correction limit holds: the owner is asked for one more cycle, with the reason", async () => {
-  const r = rig({ arch: rejecting(99) });
+  const r = rig({ arch: rejecting(99), config: { maxCorrectionCycles: 2 } });
   const end = await toEnd(r);
   const a = r.engine.get(r.projectId, end.id)!;
   assert.equal(end.state, "BLOCKED");

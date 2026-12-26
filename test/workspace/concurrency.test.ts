@@ -150,7 +150,7 @@ test("a single step that had to wait is still a single step when it runs", async
   assert.ok(r.waiting);
   await first;
   await w.scheduler.idle();
-  assert.equal(w.state("P-2"), "INDEPENDENT_REVIEW");
+  assert.equal(w.state("P-2"), "VERIFICATION_BRIEFING");
 });
 
 test("changing what was in the way releases waiting work and drops reasons that no longer apply", async () => {

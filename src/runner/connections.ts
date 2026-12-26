@@ -476,6 +476,8 @@ export class ProviderConnections {
 
   /** Whoever answers a provider's prompt is the authenticated owner, or it is refused and recorded as every other owner act is. */
   answering(credential: unknown, connectionId: string): Principal { return this.#owner(credential, "answer-prompt", connectionId); }
+  /** The same for another act of the owner's that NEXUS carries out outside a connection; `about` names what it concerns. */
+  authorising(credential: unknown, action: string, about: string): Principal { return this.#owner(credential, action, about); }
 
   #owner(credential: unknown, action: string, connectionId: string): Principal {
     let p: Principal | null = null;

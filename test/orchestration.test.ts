@@ -52,7 +52,7 @@ test("NXR-3: the assessment is given the Reviewer's verdict and findings on this
   })) } });
   const id = await toWait(r);
   assert.equal(r.engine.get(r.projectId, id)!.state, "AWAITING_OWNER_APPROVAL");
-  const input = inputOf(r, id, "ARCHITECT_ASSESSMENT");
+  const input = inputOf(r, id, "ARCHITECT_ASSESSMENT", 1);
   const review = input.review as Review;
   assert.equal(review.candidateId, `${id}:c2`);
   assert.equal(review.verdict, "pass");
@@ -68,7 +68,7 @@ test("NXR-3: the assessment is given the Reviewer's verdict and findings on this
 test("NXR-3: a finding of an earlier candidate is not attributed to a later one", async () => {
   const r = rig({ rev: { verdicts: ["fail", "fail", "pass"] } });
   const id = await toWait(r);
-  const input = inputOf(r, id, "ARCHITECT_ASSESSMENT");
+  const input = inputOf(r, id, "ARCHITECT_ASSESSMENT", 2);
   assert.equal((input.review as Review).candidateId, `${id}:c3`);
   assert.deepEqual((input.corrections as Correction[]).map((c) => c.raisedOn), (input.corrections as Correction[]).map(() => `${id}:c2`));
 });
@@ -76,10 +76,10 @@ test("NXR-3: a finding of an earlier candidate is not attributed to a later one"
 test("NXR-5: a failed assessment goes to the Implementer with the Architect's full reasons, then review and assessment again", async () => {
   const long = ["A".repeat(500), "B".repeat(500), "C".repeat(500), "D".repeat(500), "E".repeat(500), "the last thing to correct"];
   const arch = unmetArchitect(1, long);
-  const r = rig({ arch: { override: arch.override } });
+  const r = rig({ arch: { override: arch.override }, config: { maxCorrectionCycles: 2 } });
   const id = await toWait(r);
   assert.equal(r.engine.get(r.projectId, id)!.state, "AWAITING_OWNER_APPROVAL", r.engine.get(r.projectId, id)!.blockReason ?? "");
-  assert.deepEqual(stepsOf(r, id).slice(-4), ["ARCHITECT_ASSESSMENT", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"]);
+  assert.deepEqual(stepsOf(r, id).slice(-5), ["ARCHITECT_ASSESSMENT", "CORRECTION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"]);
   assert.equal(r.engine.get(r.projectId, id)!.correctionCycle, 1);
   const findings = inputOf(r, id, "CORRECTION").blockingFindings as Array<{ id: string; description: string }>;
   assert.equal(findings.length, 1);
@@ -91,7 +91,7 @@ test("NXR-5: a failed assessment goes to the Implementer with the Architect's fu
 
 test("NXR-5: at the correction limit a failed assessment asks the owner instead of going on", async () => {
   const arch = unmetArchitect(99, ["still not right"]);
-  const r = rig({ arch: { override: arch.override } });
+  const r = rig({ arch: { override: arch.override }, config: { maxCorrectionCycles: 2 } });
   const id = await toWait(r);
   const a = r.engine.get(r.projectId, id)!;
   assert.equal(a.state, "BLOCKED");
@@ -101,7 +101,7 @@ test("NXR-5: at the correction limit a failed assessment asks the owner instead 
 
 test("NXR-2: what the Architect says needs the owner goes to the owner, not to the Implementer", async () => {
   const arch = unmetArchitect(1, ["needs a paid service"], { ownerDecision: "Meeting this needs a paid service, which was not approved." });
-  const r = rig({ arch: { override: arch.override } });
+  const r = rig({ arch: { override: arch.override }, config: { maxCorrectionCycles: 2 } });
   const id = await toWait(r);
   const a = r.engine.get(r.projectId, id)!;
   assert.equal(a.state, "BLOCKED");
@@ -112,7 +112,7 @@ test("NXR-2: what the Architect says needs the owner goes to the owner, not to t
 
 test("NXR-5: the owner can send a blocked assessment's findings to the Implementer, once, within the limit", async () => {
   const arch = unmetArchitect(1, ["say what happens to notes"], { ownerDecision: "Decide whether this is in scope." });
-  const r = rig({ arch: { override: arch.override } });
+  const r = rig({ arch: { override: arch.override }, config: { maxCorrectionCycles: 2 } });
   const id = await toWait(r);
   assert.equal(r.engine.correctable(r.projectId, id), true);
   assert.throws(() => r.engine.correctFromAssessment("not-the-owner", r.projectId, id));
@@ -147,7 +147,7 @@ test("NXR-2: the verification result may say what needs the owner, and the schem
 
 test("N5-1: at the correction limit, what the Architect asks of the owner comes with the offer of one more cycle", async () => {
   const arch = unmetArchitect(99, ["still not right"], { ownerDecision: "Decide whether exporting notes is in scope." });
-  const r = rig({ arch: { override: (q) => (q.step === "ARCHITECT_ASSESSMENT" && (q.input as { candidateId: string }).candidateId.endsWith(":c1") ? unmetArchitect(1, ["first"]).override(q) : arch.override(q)) } });
+  const r = rig({ arch: { override: (q) => (q.step === "ARCHITECT_ASSESSMENT" && (q.input as { candidateId: string }).candidateId.endsWith(":c1") ? unmetArchitect(1, ["first"]).override(q) : arch.override(q)) }, config: { maxCorrectionCycles: 2 } });
   const id = await toWait(r);
   for (let i = 0; i < 5 && r.engine.approvals.openRequest(r.projectId, id)?.requestedDecision !== "extend_correction_limit"; i++) {
     if (r.engine.correctable(r.projectId, id)) r.engine.correctFromAssessment(SYNTHETIC_OWNER, r.projectId, id);
@@ -200,7 +200,7 @@ test("LQ-5: a defect found beside something that could not be checked is correct
   const findings = inputOf(r, id, "CORRECTION").blockingFindings as Array<{ description: string }>;
   assert.equal(findings.length, 1);
   assert.match(findings[0]!.description, /Node\.js version/);
-  assert.deepEqual(stepsOf(r, id).slice(-4), ["ARCHITECT_ASSESSMENT", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"]);
+  assert.deepEqual(stepsOf(r, id).slice(-5), ["ARCHITECT_ASSESSMENT", "CORRECTION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"]);
 });
 
 test("LQ-5: the schema and the instructions keep what could not be checked apart from what is wrong and from what the owner decides", () => {
@@ -218,7 +218,7 @@ test("LQ-5: the schema and the instructions keep what could not be checked apart
 const unseen = (d: Doc) => { for (const x of results(d)) Object.assign(x, { result: "unverified", evidence: [{ kind: "note", ref: "not read" }] }); d.accessProblem = "The workspace could not be read."; };
 
 test("V-3: an assessment that could not look uses no attempt: it can be run again, with what is left said, and never ends the assignment", async () => {
-  const r = rig({ arch: { override: onceArchitect(unseen, 3) } });
+  const r = rig({ config: { maxAgentRuns: 20 }, arch: { override: onceArchitect(unseen, 3) } });
   const id = await toWait(r);
   for (let i = 0; i < 3; i++) {
     assert.equal(r.engine.get(r.projectId, id)!.state, "BLOCKED", String(i));
@@ -342,7 +342,7 @@ type Told = { about: string; unavailable: string[];
 
 test("continuity: the assessment after a correction is given the plan, the decisions, both candidates' history and what was found before, by reference", async () => {
   const arch = unmetArchitect(1, ["say what happens to notes"]);
-  const r = rig({ arch: { override: arch.override } });
+  const r = rig({ arch: { override: arch.override }, config: { maxCorrectionCycles: 2 } });
   const other = await toWait(r);
   const id = await toWait(r);
   const told = (arch.seen.filter((q) => q.assignmentId === id).at(-1)!.input as unknown as { record: Told }).record;

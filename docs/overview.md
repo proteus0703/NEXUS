@@ -10,9 +10,9 @@ those rules. It does not supply the intelligence: that comes from the providers 
 
 | Role | What it may do at most |
 |---|---|
-| Architect | Read the workspace. No terminal, no browser |
+| Architect | Plan, direct and judge the work. Read the project; change nothing |
 | Implementer | Read and write the workspace, run development tools, use the browser |
-| Reviewer | Read a copy of the workspace, run checks, use the browser |
+| Reviewer | Check the work independently; change nothing |
 | Owner (you) | Approve or reject the plan and the result, pause, halt, resume |
 
 A project's settings can take permissions away from a role. They cannot add any. With a real provider the role works
@@ -21,14 +21,15 @@ Claude Code Reviewer or Architect also runs the plan's test commands.
 
 ## The path of an assignment
 
-1. The architect assesses the requirements. The owner approves them.
+1. The architect plans from the requirements. The owner approves.
 2. The implementer does the work and reports on each requirement.
-3. The reviewer checks it independently and either passes it or returns findings.
-4. Findings go back to the implementer. The number of correction rounds is limited; past the limit NEXUS stops and asks.
-5. The architect assesses the result against the requirements, with the reviewer's findings and NEXUS's own record of the
-   assignment before it. What it finds not met through a fault of the work goes back to the implementer, within the same
-   limit; what it could not check is recorded as unverified and is never passed.
-6. The owner accepts or rejects. Accepting takes two separate steps.
+3. The architect says what is to be verified, and the reviewer checks the candidate independently.
+4. The architect reads the review and NEXUS's own record, judges every requirement, and sends corrections to the implementer
+   where the work is at fault. Correction rounds stop at five unless the owner chooses otherwise. What could not be checked is
+   recorded as unverified and is never passed.
+5. The owner accepts or rejects. Accepting takes two separate steps. Accepted work is copied into a delivery folder.
+
+With Claude Code and Codex each role keeps one conversation of the provider's own for the assignment.
 
 An assignment can also be paused, blocked, failed, interrupted, halted or rejected. Each of those is a recorded state, and
 leaving it takes an owner decision where one is needed. An agent cannot accept its own work: an answer that claims to is
@@ -37,7 +38,9 @@ refused.
 ## What the owner gets
 
 - Several projects side by side, each with its own team, limits and records.
-- A conversation view of each role, and an Expert view of the stored record behind it.
+- A conversation view of each role (**Normal**), and an **Expert** view of the stored record behind it.
+- Projects in your own folders, with a delivery folder, storage figures and a password-confirmed purge
+  ([project storage](user-guide/09-project-storage.md)).
 - A queue of the decisions that are waiting.
 - An emergency halt that stops work in every project and needs no password.
 - A time limit for one step, per project and role, within a longest step the owner sets.
@@ -56,14 +59,14 @@ refused.
 
 ## Prototype, not production
 
-Three providers can be connected: Claude Code, OpenAI Codex and Ollama. Each has been run live by the owner in supervised
-qualifications, not in every role, and only on small projects ([providers.md](providers.md)). One supervised live assignment
+Three providers can be connected: Claude Code, OpenAI Codex and Ollama. Each has been run live in supervised
+qualifications, Ollama as Reviewer only, and only on small projects ([providers.md](providers.md)). One supervised live assignment
 with delegated verification has been accepted by the owner, with no correction needed
 ([release notes](release-notes.md)). The other providers NEXUS was committed to are not built.
 
 A real provider runs under **Standard Mode**: its own program, with its own tools, as your Windows account. NEXUS records and
 gates the work; it does not confine the program. It is meant for one person, on a computer and with projects they trust.
-There has been no independent security audit. This is an Engineering Preview: the source is available, it is not
-production-ready, and there is no packaged or tagged release.
+There has been no independent security audit. This is an early release, not
+production-ready software. There is no installer: a release is an archive of the source.
 
 See [security.md](security.md) for what is and is not enforced.

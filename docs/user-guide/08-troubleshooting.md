@@ -16,9 +16,9 @@
 | "used ... something you did not approve" | The run was ended. Look at the project for changes you did not expect |
 | A request "timed out" | A provider's prompt was not answered in 45 seconds. Run the step again |
 | NEXUS will not start a provider | Start NEXUS from an ordinary terminal, not an administrator one |
-| "Correction limit reached" after the Architect rejected the delivery instructions | Allow one more correction, or reject the assignment ([limits](06-limits-stopping-recovery.md#when-retries-and-corrections-run-out)) |
+| "Correction limit reached" after the Architect rejected the delivery instructions | Allow one more correction, or reject the assignment ([limits](06-limits-stopping-recovery.md#execution-limits)) |
 | A step says Blocked or Waiting and does not start | [When a step cannot start](06-limits-stopping-recovery.md#when-a-step-cannot-start) |
-| An assignment became Failed | A step's attempts or the assignment's runs were used up ([limits](06-limits-stopping-recovery.md#when-retries-and-corrections-run-out)). Make a new assignment |
+| An assignment is Blocked or waiting at a limit | Raise or remove the limit ([limits](06-limits-stopping-recovery.md#execution-limits)), or [end the assignment](06-limits-stopping-recovery.md#ending-an-assignment-you-will-not-finish). One that an earlier version ended as **Failed** may be [reopened](06-limits-stopping-recovery.md#an-assignment-that-a-limit-ended-earlier) |
 
 More in [troubleshooting.md](../troubleshooting.md).
 
@@ -65,9 +65,8 @@ More in [troubleshooting.md](../troubleshooting.md).
 - Blueprint documents cannot be asked for on demand.
 - Local models cannot run commands in a folder of your own.
 - Messages typed to a running role are not delivered.
-- Codex has not been run live as Implementer or Reviewer, nor Ollama as Architect or Implementer.
-- Delivery instructions have not yet been written by a live model, and **Open application** and **Open project folder** have
-  not been tried on a real desktop.
+- Ollama as Architect or Implementer has not been run live.
+- **Open application** and **Open project folder** have not been tried on a real desktop.
 - Automated tests drive the interface in Chrome for Testing only, without a window. The owner has also used it on their own
   desktop. No real phone, second browser or screen reader is recorded as tried.
 - A dialog is moved and sized with a mouse, pen or finger, not with the keyboard.

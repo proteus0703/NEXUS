@@ -6,11 +6,12 @@
 import type { Role } from "./agents.ts";
 import { getRow, type Db } from "./db.ts";
 import { NexusError } from "./errors.ts";
+import { recorded, type StoredLimits } from "./policy.ts";
 
 export const STEP_TIME_MIN_MS = 1_000;
 /** No setting goes past a day: a step with no end is one that nothing bounds. */
 export const STEP_TIME_CEILING_MS = 24 * 3_600_000;
-/** The installation's maximum until the owner changes it. */
+/** The installation's maximum until the owner changes it. A step nobody set a time for gets this: a guard against a hung program, not a work limit. */
 export const STEP_TIME_DEFAULT_MAX_MS = 4 * 3_600_000;
 export const STEP_TIME_ROLES: readonly Role[] = ["architect", "implementer", "reviewer"];
 
@@ -33,11 +34,13 @@ const read = <T>(db: Db, key: string): T | null => {
 export const maxStepMs = (db: Db): number => read<number>(db, STEP_TIME_MAX_KEY) ?? STEP_TIME_DEFAULT_MAX_MS;
 export const stepTimes = (db: Db, projectId: string): StepTimes => read<StepTimes>(db, stepTimeKey(projectId)) ?? {};
 
-export function stepTime(db: Db, project: { id: string; config: { runTimeoutMs: number } }, role: Role): StepTime {
+export function stepTime(db: Db, project: { id: string; config: StoredLimits }, role: Role): StepTime {
   const set = stepTimes(db, project.id);
   const own = set[role];
-  const requestedMs = own ?? set.project ?? project.config.runTimeoutMs;
   const max = maxStepMs(db);
+  const asked = own ?? set.project ?? recorded(project.config, "runTimeoutMs");
+  if (asked === null) return { ms: max, setBy: "installation", requestedMs: max };
+  const requestedMs = asked;
   return requestedMs > max
     ? { ms: max, setBy: "installation", requestedMs }
     : { ms: requestedMs, setBy: own === undefined ? "project" : "role", requestedMs };

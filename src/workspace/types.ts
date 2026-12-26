@@ -47,12 +47,13 @@ export interface Limits {
   maxActiveProjects: number; maxAgentSlots: number;
   /** Concurrent runs allowed on one provider. */
   providerSlots: number;
-  maxRunsTotal: number;
+  /** Null: no limit unless the owner sets one. */
+  maxRunsTotal: number | null;
   /** Simulated units, not money. */
   budgetUnits: number;
 }
 export interface ProjectSettings {
-  archived: boolean; agentSlots: number; maxRuns: number; budgetUnits: number;
+  archived: boolean; agentSlots: number; maxRuns: number | null; budgetUnits: number;
   /** Money limit, in US dollars as providers estimate them, over all provider runs of the project. Absent: none. */
   budgetUsd?: number;
 }

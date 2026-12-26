@@ -36,12 +36,12 @@ async function toImplementation(r: ReturnType<typeof make>): Promise<string> {
 }
 const limitsSeen = (r: ReturnType<typeof make>) => r.seen.map((q) => [q.role, q.context.timeLimitMs]);
 
-test("a new project allows ten minutes a step, and each run is given its limit and has it on record", async () => {
+test("a new project sets no step time, so a step gets the installation's longest, and each run is given its limit and has it on record", async () => {
   const r = make();
   const id = await toImplementation(r);
   await r.engine.step("P-1", id);
-  assert.deepEqual(limitsSeen(r), [["architect", 10 * MINUTE], ["implementer", 10 * MINUTE]]);
-  assert.deepEqual(r.engine.history("P-1", id)!.runs.map((run) => run.timeLimitMs), [10 * MINUTE, 10 * MINUTE]);
+  assert.deepEqual(limitsSeen(r), [["architect", 4 * HOUR], ["implementer", 4 * HOUR]]);
+  assert.deepEqual(r.engine.history("P-1", id)!.runs.map((run) => run.timeLimitMs), [4 * HOUR, 4 * HOUR]);
 });
 
 test("a role has its own limit, the project's where none is set, and neither passes the installation's maximum", async () => {
@@ -67,6 +67,14 @@ test("a limit already on record keeps its meaning, within the installation's max
   assert.deepEqual(long.engine.timeLimits("P-1").roles.reviewer, { ms: 4 * HOUR, setBy: "installation", requestedMs: 12 * HOUR });
 });
 
+test("the ten minutes an earlier version wrote by itself is read as no step time", () => {
+  const db = openDb(":memory:");
+  const r = make(db);
+  db.prepare("UPDATE projects SET config_json=?").run(JSON.stringify({ runTimeoutMs: 600_000 }));
+  const limits = r.engine.timeLimits("P-1");
+  assert.equal(limits.projectMs, limits.maxMs);
+});
+
 test("limits survive a restart", () => {
   const db = openDb(":memory:");
   make(db).engine.setTimeLimits(SYNTHETIC_OWNER, "P-1", { reviewer: 30 * MINUTE });
@@ -83,7 +91,7 @@ test("only the owner sets limits, and only whole values between one second and a
     assert.throws(() => r.engine.setTimeLimits(SYNTHETIC_OWNER, "P-1", bad), (e: unknown) => codeOf(e) === "INVALID_INPUT", JSON.stringify(bad));
   }
   for (const bad of [0, 25 * HOUR, "1", null]) assert.throws(() => r.engine.setMaxStepTime(SYNTHETIC_OWNER, bad), (e: unknown) => codeOf(e) === "INVALID_INPUT", String(bad));
-  assert.equal(r.engine.timeLimits("P-1").roles.architect.ms, 10 * MINUTE);
+  assert.equal(r.engine.timeLimits("P-1").roles.architect.ms, 4 * HOUR);
 });
 
 // NEXUS-09 (owner decision 10): a time-limit stop is recoverable. The run had started, so it used an attempt and may have
@@ -110,15 +118,15 @@ test("a run stopped by its limit says which limit and whose, and waits for the o
   assert.deepEqual([early.ran, early.deferred?.retryable], [false, true], early.deferred?.reason);
   await new Promise((done) => setTimeout(done, 800));
   const again = await r.engine.step("P-1", id);
-  assert.equal(again.assignment.state, "INDEPENDENT_REVIEW", again.assignment.blockReason ?? "");
+  assert.equal(again.assignment.state, "VERIFICATION_BRIEFING", again.assignment.blockReason ?? "");
 });
 
-test("a time-limit stop on the last attempt of a step ends the assignment", async () => {
+test("a time-limit stop on the last attempt of a step asks the owner and ends nothing", async () => {
   const r = make(openDb(":memory:"), { maxStepAttempts: 1 }, 1_500);
   r.engine.setTimeLimits(SYNTHETIC_OWNER, "P-1", { implementer: 1_000 });
   const id = await toImplementation(r);
   const after = await r.engine.step("P-1", id);
-  assert.equal(after.assignment.state, "FAILED");
-  assert.match(r.engine.history("P-1", id)!.transitions.at(-1)!.reason ?? "", /step attempt bound reached/);
+  assert.equal(after.assignment.state, "BLOCKED");
+  assert.equal(r.engine.approvals.openRequest("P-1", id)!.requestedDecision, "retry_step");
   await new Promise((done) => setTimeout(done, 800));
 });

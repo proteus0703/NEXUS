@@ -19,6 +19,8 @@ import { documentSchemaForTask, taskWithContract } from "../claude-code/envelope
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Obj) : {});
+/** Turns in a row that bring nothing new after which a model is taken to be going nowhere. */
+const STALE_TURNS = 3;
 const str = (v: unknown, max = 300): string => (typeof v === "string" ? v : "").slice(0, max);
 const whole = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0);
 const refusal = (r: HttpReply): string => str(obj(r.json).error) || `status ${r.status}`;
@@ -61,9 +63,13 @@ export function ollamaAdapter(o: OllamaAdapterOptions): ProviderAdapter {
           // The shape of the answer is in the task (NEXUS-15C, F7), and the last answer is asked for again in that shape if it did not come in it.
           const contract = documentSchemaForTask(request.prompt);
           let restated = false;
+          // The one loop NEXUS drives itself has no turn limit unless the owner sets one. What ends it instead is no progress: turn
+          // after turn of requests and results that have all been seen before, repeated or gone round.
+          const met = new Set<string>();
+          let stale = 0;
           const messages: Obj[] = [{ role: "user", content: taskWithContract(request.prompt) }];
           const toolList = offered.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
-          for (let turn = 1; turn <= (o.maxTurns ?? 40); turn += 1) {
+          for (let turn = 1; turn <= (o.maxTurns ?? Number.POSITIVE_INFINITY); turn += 1) {
             let reply: HttpReply;
             asked = true;
             try {
@@ -92,6 +98,7 @@ export function ollamaAdapter(o: OllamaAdapterOptions): ProviderAdapter {
               return;
             }
             messages.push({ role: "assistant", content: str(message.content, 4_000_000), tool_calls: message.tool_calls });
+            let fresh = false;
             for (const [i, call] of calls.entries()) {
               const fn = obj(call.function);
               const name = str(fn.name, 80);
@@ -100,9 +107,13 @@ export function ollamaAdapter(o: OllamaAdapterOptions): ProviderAdapter {
               yield { type: "tool-use", callId: `${turn}-${i}`, tool: name, input };
               const result = await tools.call(name, input);
               messages.push({ role: "tool", tool_name: name, content: result.ok ? result.content : `refused: ${result.content}` });
+              const seen = JSON.stringify([name, input, result.ok, result.content]);
+              if (!met.has(seen)) { met.add(seen); fresh = true; }
             }
+            stale = fresh ? 0 : stale + 1;
+            if (stale >= STALE_TURNS) { yield no("the model brought nothing new for three turns running (the same requests with the same results), so it was stopped as making no progress"); return; }
           }
-          yield no("the model did not finish within the turns a run may take");
+          yield { type: "failed", blocked: false, reason: "the model did not finish within the turns a run may take", limit: "turns", turns: o.maxTurns ?? 0 };
         } finally {
           request.signal.removeEventListener("abort", abort);
         }

@@ -7,6 +7,8 @@
  */
 import { createHash } from "node:crypto";
 import { runtimeWords } from "../providers/runtime.ts";
+import { removalRequest } from "../runner/artifacts.ts";
+import { purgeRequest, sizeText } from "../runner/storage.ts";
 import { stepUpFor, type StepUpNeed } from "../auth/step-up.ts";
 import { effortGrant, effortSettings } from "../effort/store.ts";
 import type { Db } from "../db.ts";
@@ -162,6 +164,12 @@ function describe(ctx: ConfirmationContext, route: string, body: Body): Describe
     }
     case "confirm":
     case "decision": {
+      if (body.requestId === undefined && body.verdict === "reject") {
+        const a = project && typeof body.assignmentId === "string" ? engine.get(projectId, body.assignmentId) : null;
+        return { state: a ? { state: a.state, runs: a.runCount, cycle: a.correctionCycle } : null, summary: a
+          ? [`End "${a.title}" of ${named} unfinished. This is final: it is recorded as rejected, not accepted or complete.`, "Its files, candidates and records are kept. Nothing is run."]
+          : ["There is no such assignment."] };
+      }
       const request = engine.approvals.getRequest(str(body.requestId));
       if (!request) return { state: null, summary: ["That approval request is not known."] };
       const assignment = engine.get(request.projectId, request.assignmentId);
@@ -174,7 +182,7 @@ function describe(ctx: ConfirmationContext, route: string, body: Body): Describe
         return { state, summary: [`Reject ${what}. This is final: it cannot be continued or accepted afterwards.`, "To stop work without ending it, use pause or halt instead. Neither asks for the password."] };
       }
       if (route === "decision") {
-        const limit = assignment?.maxCorrectionCycles ?? 0;
+        const limit = assignment?.maxCorrectionCycles ?? assignment?.correctionCycle ?? 0;
         return { state, summary: [`Allow one more correction cycle for ${what}.`, `The limit goes from ${limit} to ${limit + 1}; ${assignment?.correctionCycle ?? 0} used so far. Each cycle runs agents again.`] };
       }
       return {
@@ -205,7 +213,7 @@ function describe(ctx: ConfirmationContext, route: string, body: Body): Describe
       const set: Record<string, unknown> = { ...limits.set };
       for (const key of ["project", ...ROLES]) if (body[key] !== undefined) set[key] = body[key] ?? undefined;
       const after = (role: Role): string => {
-        const asked = set[role] ?? set.project ?? project.config.runTimeoutMs;
+        const asked = set[role] ?? set.project ?? limits.projectMs;
         return typeof asked === "number" && asked > limits.maxMs ? `${said(limits.maxMs)} (the installation's maximum)` : said(asked);
       };
       return {
@@ -240,6 +248,35 @@ function describe(ctx: ConfirmationContext, route: string, body: Body): Describe
       const settings = project ? readProjectSettings(db, projectId) : null;
       const { projectId: _project, ...patch } = body;
       return { state: { settings }, summary: [`Limits of ${named}.`, ...changes(settings ?? {}, patch)] };
+    }
+    case "execution-policy": {
+      if (!project) return { state: null, summary: ["There is no such project."] };
+      const now = engine.executionPolicy(projectId);
+      const said = (v: unknown): string => (v === null ? "no limit" : v === "default" ? "the project's own" : String(v));
+      return { state: { now }, summary: [`Execution limits of ${named}.`, ...Object.entries(body).filter(([key]) => Object.hasOwn(now, key)).map(([key, value]) => `${key}: ${said(now[key as keyof typeof now])} -> ${said(value)}`)] };
+    }
+    case "assignment-recover": {
+      const a = project && typeof body.assignmentId === "string" ? engine.get(projectId, body.assignmentId) : null;
+      return { state: { at: a?.state ?? null }, summary: [a ? `Reopen ${a.id} of ${named}, which an execution limit ended. Nothing is run by this.` : "There is no such assignment."] };
+    }
+    case "artifact-folders": {
+      if (!project) return { state: null, summary: ["There is no such project."] };
+      const next = Array.isArray(body.folders) ? body.folders.map(String) : [];
+      return { state: { now: engine.artifactFolders(projectId) }, summary: [
+        `Folders of ${named} that generated files may be removed from: ${next.join(", ") || "none"}.`,
+        "After a run that ran commands, NEXUS deletes the files that are new in these folders, lie outside the plan and were not written by a file tool. Nothing that was there before the run is deleted, and the folders stay watched.",
+      ] };
+    }
+    case "remove-generated-files": {
+      const files = removalRequest(body.files);
+      return { state: { files }, summary: [`Delete these files from the folder of ${named}. None existed before the assignment's runs; they appeared during a run, and NEXUS cannot tell who made them. This cannot be undone.`,
+        ...files.map((f) => `${f.path} (sha256 ${f.sha256.slice(0, 12)})`)] };
+    }
+    case "project-purge": {
+      const files = purgeRequest(body.files);
+      const total = files.reduce((n, f) => n + f.bytes, 0);
+      return { state: { files }, summary: [`Delete NEXUS's development files from the folder of ${named}, recovering about ${sizeText(total)}. Source, delivery folder, version control and records stay. This cannot be undone.`,
+        ...files.map((f) => `${f.path} (${sizeText(f.bytes)})`)] };
     }
     case "limits": {
       const limits = readLimits(db);

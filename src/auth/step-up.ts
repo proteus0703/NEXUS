@@ -25,6 +25,8 @@ export const STEP_UP_ACTIONS = Object.freeze({
   "workspace.resolve": "Keep a mixed workspace on a branch",
   "cost.reconcile": "Record what an unreported cost was",
   "delegation.grant": "Let agents run commands while you are away",
+  "files.delete": "Delete files from a project folder",
+  "files.cleanup-authority": "Change which generated files NEXUS may delete by itself",
 } as const);
 
 export type StepUpAction = keyof typeof STEP_UP_ACTIONS;
@@ -36,7 +38,7 @@ export type StepUpAction = keyof typeof STEP_UP_ACTIONS;
  * action above is an ordinary one: the owner who signed in with the password in this session is not asked for it again, and the action is
  * audited as before. A session ends by itself when it is idle or old (auth/service.ts), and then the sign-in asks for the password.
  */
-export const ALWAYS_CONFIRMED: readonly StepUpAction[] = ["approval.confirm", "assignment.reject", "evidence.export", "credential.change", "cost.reconcile", "delegation.grant"];
+export const ALWAYS_CONFIRMED: readonly StepUpAction[] = ["approval.confirm", "assignment.reject", "evidence.export", "credential.change", "cost.reconcile", "delegation.grant", "files.delete", "files.cleanup-authority"];
 export const needsPasswordEachTime = (action: StepUpAction): boolean => ALWAYS_CONFIRMED.includes(action);
 export interface StepUpNeed { action: StepUpAction; target: string | null }
 
@@ -89,6 +91,12 @@ const BY_ROUTE: Readonly<Record<string, readonly [StepUpAction, string | null]>>
   // NEXUS-08: a repeat may be charged again; a time limit decides how long a step may run and spend.
   "completed-work-run-again": ["run.repeat", "runId"],
   "time-limits": ["limits.change", "projectId"],
+  "execution-policy": ["limits.change", "projectId"],
+  "assignment-recover": ["limits.change", "assignmentId"],
+  // Files that are deleted are gone, and authority to delete is used while nobody watches: the password each time.
+  "artifact-folders": ["files.cleanup-authority", "projectId"],
+  "remove-generated-files": ["files.delete", "assignmentId"],
+  "project-purge": ["files.delete", "projectId"],
 };
 
 /** The confirmation a request to `route` needs, or null. The browser and the server both derive it from the same body. */

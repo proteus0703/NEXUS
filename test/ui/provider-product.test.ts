@@ -167,9 +167,9 @@ test("the owner takes a project through the whole workflow with stand-in connect
 
   view = await providers(s, projectId);
   const runs = view.project!.runs;
-  assert.deepEqual(runs.map((r) => r.step).reverse(), ["ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "INDEPENDENT_REVIEW", "CORRECTION", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"], "newest first");
+  assert.deepEqual(runs.map((r) => r.step).reverse(), ["ARCHITECTURE_ASSESSMENT", "IMPLEMENTATION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT", "CORRECTION", "VERIFICATION_BRIEFING", "INDEPENDENT_REVIEW", "ARCHITECT_ASSESSMENT"], "newest first");
   assert.ok(runs.every((r) => r.status === "completed" && r.connectionId.startsWith("CONN-standin")));
-  assert.equal(view.project!.usage.runs, 6);
+  assert.equal(view.project!.usage.runs, 9);
   assert.ok(view.project!.usage.inputTokens > 0 && view.project!.usage.outputTokens > 0);
 
   const built = runs.find((r) => r.step === "IMPLEMENTATION")!;
@@ -194,7 +194,7 @@ test("the owner takes a project through the whole workflow with stand-in connect
   assert.equal(zip.status, 200);
   const files = unzip(zip.bytes);
   const evidence = JSON.parse(files.get("evidence.json")!.toString("utf8"));
-  assert.equal(evidence.providers.runs.length, 6);
+  assert.equal(evidence.providers.runs.length, 9);
   assert.ok(evidence.providers.runs[1].calls.some((c: { tool: string }) => c.tool === "write_file"));
   assert.ok(evidence.providers.runs[1].tokenEvents.length === 2);
   assert.ok(evidence.providers.runs.every((r: { boundary?: { os: string } }) => r.boundary?.os === heldBy));
@@ -205,7 +205,7 @@ test("the owner takes a project through the whole workflow with stand-in connect
   assert.doesNotMatch(limitations, /permission model, not by the operating system/);
   assert.deepEqual(evidence.providers.connections.map((c: { id: string }) => c.id).sort(), ["CONN-standin", "CONN-standin-check"]);
   assert.equal(evidence.providers.connections[0].approvals[0].assurance, "synthetic");
-  assert.equal(evidence.providers.usage.runs, 6);
+  assert.equal(evidence.providers.usage.runs, 9);
   const text = `${files.get("evidence.json")!.toString("utf8")}${files.get("report.html")!.toString("utf8")}`;
   assert.match(files.get("report.html")!.toString("utf8"), /Provider runs/);
   assert.ok(!text.includes(s.server.token) && !text.includes(s.env.credential) && !text.includes("ui-synthetic-owner"));
@@ -275,6 +275,7 @@ test("a Reviewer on the stand-in reviews another Implementer's candidate: no sec
 
   const touched = await planned();
   await s.env.engine.step(projectId, touched); // the other Implementer's run
+  await s.env.engine.step(projectId, touched); // the Architect's instructions to the Reviewer
   writeFileSync(join(s.env.execution!.host.workspaceOf(projectId)!, "added-behind-nexus.txt"), "x");
   await s.env.engine.step(projectId, touched);
   assert.deepEqual(reviews(touched).map((r) => r.code), ["CANDIDATE_CHANGED"]);
@@ -295,7 +296,7 @@ for (const role of ["architect", "implementer"] as const) test(`with only the ${
   await s.done("step", { projectId, assignmentId });
   const h = s.env.engine.history(projectId, assignmentId)!;
   assert.deepEqual(h.securityEvents.map((e) => e.type), [], h.assignment.blockReason ?? "");
-  assert.equal(h.assignment.state, "INDEPENDENT_REVIEW", h.assignment.blockReason ?? "");
+  assert.equal(h.assignment.state, "VERIFICATION_BRIEFING", h.assignment.blockReason ?? "");
 });
 
 test("what cannot be is refused: unknown connections and roles, no workspace, a wrong configuration", async () => {

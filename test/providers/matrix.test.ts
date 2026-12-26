@@ -68,7 +68,7 @@ const liveRun = (provider: string) => providerMatrix().find((r) => r.provider ==
 
 test("a live run is said of the roles it was shown in, and the others are said to be unverified", () => {
   assert.match(liveRun("anthropic").note, /Architect, Implementer and Reviewer/);
-  assert.match(liveRun("openai").note, /as Architect only.*Implementer and Reviewer are not verified/);
+  assert.match(liveRun("openai").note, /as Architect, Implementer and Reviewer, in supervised runs/);
   assert.match(liveRun("ollama").note, /as Reviewer only.*Architect and Implementer are not verified/);
 });
 

@@ -123,7 +123,7 @@ export class ApprovalBroker {
         if (!a.interruptedRunId) throw new NexusError("INVALID_REQUEST_STATE", "the assignment has no interrupted run to decide about");
         if (!spec.evidence.some((e) => e.kind === "log" && e.ref === `run:${a.interruptedRunId}`)) throw new NexusError("INVALID_REQUEST", "the request must cite the interrupted run");
       }
-      if (spec.requestedDecision === "extend_correction_limit" && !((a.retryState === "INDEPENDENT_REVIEW" || a.retryState === "ARCHITECT_ASSESSMENT") && a.correctionCycle >= a.maxCorrectionCycles)) {
+      if (spec.requestedDecision === "extend_correction_limit" && !((a.retryState === "INDEPENDENT_REVIEW" || a.retryState === "ARCHITECT_ASSESSMENT") && ((a.maxCorrectionCycles !== null && a.correctionCycle >= a.maxCorrectionCycles) || this.#lastEvent(a.projectId, a.id) === "NO_PROGRESS"))) {
         throw new NexusError("INVALID_REQUEST", "the correction limit has not been reached");
       }
       if (this.openRequest(spec.projectId, spec.assignmentId)) throw new NexusError("OPEN_REQUEST_EXISTS", "assignment already has an open approval request");
@@ -159,6 +159,10 @@ export class ApprovalBroker {
   getRequest(id: string): ApprovalRequest | null {
     const r = getRow<RequestRow>(this.#db, "SELECT * FROM approval_requests WHERE id=?", id);
     return r ? toRequest(r) : null;
+  }
+  /** What last moved the assignment. */
+  #lastEvent(projectId: string, assignmentId: string): string | null {
+    return (this.#db.prepare("SELECT event FROM transitions WHERE project_id=? AND assignment_id=? ORDER BY seq DESC LIMIT 1").get(projectId, assignmentId) as { event: string } | undefined)?.event ?? null;
   }
   openRequest(projectId: string, assignmentId: string): ApprovalRequest | null {
     const r = getRow<RequestRow>(this.#db, "SELECT * FROM approval_requests WHERE project_id=? AND assignment_id=? AND status IN ('pending','awaiting_confirmation')", projectId, assignmentId);

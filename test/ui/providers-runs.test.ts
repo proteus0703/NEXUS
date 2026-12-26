@@ -604,3 +604,18 @@ test("scroll regression: the regular update redraws the provider dialog only whe
     assert.equal(s.asked.length, before);
   } finally { w.close(); }
 });
+
+test("AE-3: a run shows its commands, what came of them, its tests, what was deleted, and whose word each is", async () => {
+  const w = await world(true);
+  const run = w.service.store.runs()[0]!;
+  const activity = {
+    runId: run.runId, projectId: PROJECT, assignmentId: run.assignmentId, role: "implementer", step: "IMPLEMENTATION", provider: "claude-code", model: "m", omitted: 3, omittedByTool: { Grep: 3 },
+    calls: [{ n: 1, tool: "Bash", command: "node --test", result: "error", exit: 1, tests: { tests: 3, pass: 2, fail: 1 }, output: "boom", outputCut: true }, { n: 2, tool: "Read", path: "src/a.js", result: "not reported" }],
+    artifacts: { authorisedBy: "owner: artifact folders var", removed: [{ path: "var/x.exe", sha256: "a".repeat(64), bytes: 3 }], kept: [{ path: "var/y", why: "it was there before the run" }] },
+  };
+  w.env.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)").run(`run_activity:${run.runId}`, JSON.stringify(activity));
+  const s = screen(w);
+  button((await s.settle()).body, "Show what it did").click();
+  const said = textOf((await s.settle()).body);
+  for (const part of ["node --test", "exit 1", "2 passed", "1 failed", "boom", "cut", "src/a.js", "not reported", "var/x.exe", "var/y", "it was there before the run", "3 not kept", "Grep", "NEXUS did not watch"]) assert.ok(said.includes(part), part);
+});

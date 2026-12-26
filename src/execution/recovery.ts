@@ -4,11 +4,12 @@
  */
 import { moveFolder, removeFolderAsync } from "../cleanup.ts";
 import { randomBytes } from "node:crypto";
-import { readdirSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { readJobReport } from "../isolation/jobhost.ts";
 import { halfMadeNote, lockFiles, lockNotes, removeLocks, setAsideHalfMade } from "./git-locks.ts";
 import type { ExecutionRecord, Ledger } from "./ledger.ts";
+import { isRealFolder } from "./workspace.ts";
 import { isHeld } from "./liveness.ts";
 
 export interface RecoveryReport {
@@ -58,9 +59,16 @@ function answers(pid: number): boolean {
   catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
-export function recoverWork(root: string, ledger: Ledger, gitTimeoutMs: number): Recovered {
+/** `storage`: NEXUS's own folders in selected projects (execution/owned.ts). Only there, and only what a record names, is anything removed. */
+export function recoverWork(root: string, ledger: Ledger, gitTimeoutMs: number, storage: readonly string[] = []): Recovered {
+  const runFolders = [join(root, "runs"), ...storage.map((dir) => join(dir, "runs")).filter((path) => isRealFolder(path))];
   // Folders are listed before the records are read: a session writes its record before it makes its folder.
-  const folders = readdirSync(join(root, "runs"));
+  const folders = runFolders.flatMap((runs) => readdirSync(runs).map((name) => ({ runs, name })))
+    .filter(({ runs, name }) => runs === join(root, "runs") || ledger.knowsRun(name));
+  // What a provider writes as temporary files for a run is kept beside the run folders under the same name (LQ-3): it goes
+  // with them, under the same rules, so only a known run's, and never one that is in use.
+  const temporary = storage.map((dir) => join(dir, "temp")).filter((path) => isRealFolder(path))
+    .flatMap((temp) => readdirSync(temp).filter((name) => ledger.knowsRun(name) && isRealFolder(join(temp, name))).map((name) => ({ runs: temp, name })));
   const lockOf = (instance: string): string => join(root, "hosts", `${instance}.lock`);
   const unfinished = ledger.unfinished().map((r) => ({ ...r, alive: isHeld(lockOf(r.instance)) }));
   const report: RecoveryReport = { interrupted: [], removedRunDirs: [], stillAlive: [] };
@@ -69,7 +77,7 @@ export function recoverWork(root: string, ledger: Ledger, gitTimeoutMs: number):
     if (alive) continue;
     // What the job host saw of a confined program is still in the run folder, which is removed below.
     if (record.usage?.backend === "windows-job") {
-      const seen = readJobReport(join(root, "runs", record.runId, "control", `${record.id}.json`));
+      const seen = runFolders.map((runs) => readJobReport(join(runs, record.runId, "control", `${record.id}.json`))).find((found) => found !== null && found !== undefined);
       // Normally the helper dies with NEXUS and has written the process id only; figures it did not measure are left out.
       if (seen && seen.peakMemoryBytes > 0) {
         record.usage = { ...record.usage, peakMemoryMb: Math.round(seen.peakMemoryBytes / 1048576), cpuMs: seen.cpuMs };
@@ -104,17 +112,23 @@ export function recoverWork(root: string, ledger: Ledger, gitTimeoutMs: number):
   // afterwards: deleting can take many seconds. What an earlier deletion did not finish is still there and goes with them.
   const removing = join(root, "removing");
   const inUse = new Set(unfinished.filter((r) => r.alive && r.kind === "session").map((r) => r.runId.toLowerCase()));
-  for (const name of folders) {
+  // A project's run folders may be on another drive: theirs are set aside beside them, where a rename can reach.
+  const asides = new Set([removing, ...storage.map((dir) => join(dir, "removing")).filter((path) => isRealFolder(path))]);
+  for (const { runs, name, run } of [...folders.map((f) => ({ ...f, run: true })), ...temporary.map((f) => ({ ...f, run: false }))]) {
     if (inUse.has(name.toLowerCase())) continue;
     try {
-      moveFolder(join(root, "runs", name), join(removing, `${name}.${randomBytes(6).toString("hex")}`));
-      report.removedRunDirs.push(name);
+      const into = runs === join(root, "runs") ? removing : join(dirname(runs), "removing");
+      mkdirSync(into, { recursive: true });
+      asides.add(into);
+      moveFolder(join(runs, name), join(into, `${name}.${randomBytes(6).toString("hex")}`));
+      if (run) report.removedRunDirs.push(name);
     } catch (e) { failed(name, e); }
   }
-  const aside = readdirSync(removing);
+  const aside = [...asides].flatMap((dir) => readdirSync(dir).map((name) => ({ dir, name })))
+    .filter(({ dir, name }) => dir === removing || ledger.knowsRun(name.slice(0, name.lastIndexOf("."))));
   const removal = (async (): Promise<void> => {
-    for (const name of aside) {
-      try { await removeFolderAsync(join(removing, name)); }
+    for (const { dir, name } of aside) {
+      try { await removeFolderAsync(join(dir, name)); }
       catch (e) {
         try { failed(name.slice(0, name.lastIndexOf(".")) || name, e); }
         catch { /* the record cannot be written now; the folder is still there for the next recovery */ }

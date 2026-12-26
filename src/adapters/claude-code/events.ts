@@ -22,6 +22,9 @@ const TOKEN_VARIABLE = "NEXUS_TOOL_TOKEN";
 const INERT: readonly string[] = ["StructuredOutput", "EndConversation"];
 const API_KEY_SOURCES: readonly unknown[] = ["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"];
 
+/** How the program says a conversation has no room left (found in the program's own text, 2.1.358). */
+const CONTEXT_FULL = /prompt_too_long|rapid_refill_breaker|prompt is too long/i;
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const name = (v: unknown): string => (isRecord(v) && typeof v.name === "string" ? v.name : typeof v === "string" ? v : "unnamed");
@@ -35,18 +38,29 @@ export interface ClaudeStreamOptions {
    * so it is a subscription only if the runner removed the other two and the owner confirmed the login.
    */
   noKeyMeans?: "subscription" | "unknown";
+  /**
+   * The program was asked to continue the conversation `sessionId`. It may report it under another identity: that one is taken, and the
+   * run is read and judged to its end like any other (BO-1). One run still has no third.
+   */
+  resumed?: boolean;
 }
+
+/** What may be taken as the program's own name for a conversation, and given back to it as an argument. */
+export const CONVERSATION = /^[A-Za-z0-9][A-Za-z0-9-]{7,79}$/;
 
 export async function* claudeEvents(lines: AsyncIterable<string>, o: ClaudeStreamOptions): AsyncGenerator<ProviderEvent> {
   const reader = new StreamReader(o.limits);
   const invalid = (reason: string): ProviderEvent => ({ type: "invalid", reason });
   let initialised = false;
+  let other: string | undefined;
   for await (const raw of lines) {
     const parsed = reader.push(raw);
     if (parsed === null) continue;
-    if (!parsed.ok) { yield invalid(parsed.message); return; }
+    // A safeguard on how much is read is not a fault in what was sent: it is told apart, so that the step can go on.
+    if (!parsed.ok) { yield { type: "invalid", reason: parsed.message, ...(parsed.code === "TOO_MANY_EVENTS" || parsed.code === "STREAM_TOO_LARGE" ? { limit: "size" as const } : {}) }; return; }
     const event = parsed.event;
-    if (event.session_id !== undefined && event.session_id !== o.sessionId) { yield invalid("the stream's session id is not the id NEXUS assigned"); return; }
+    if (o.resumed && other === undefined && !initialised && event.session_id !== undefined && event.session_id !== o.sessionId && CONVERSATION.test(event.session_id)) other = event.session_id;
+    if (event.session_id !== undefined && event.session_id !== o.sessionId && event.session_id !== other) { yield invalid("the stream's session id is not the id NEXUS assigned"); return; }
     const value = JSON.parse(raw) as Record<string, unknown>; // the parser above has accepted it as an object
 
     if (event.type === "system" && event.subtype === "init") {
@@ -68,9 +82,12 @@ export async function* claudeEvents(lines: AsyncIterable<string>, o: ClaudeStrea
       const billing: BillingSource = API_KEY_SOURCES.includes(value.apiKeySource) ? "api-key"
         : value.apiKeySource === "none" ? (o.noKeyMeans ?? "unknown") : "unknown";
       const said = (v: unknown): string => (typeof v === "string" ? v : "");
-      yield { type: "started", model: said(value.model), runtime: said(value.claude_code_version), billing, tools, foreign, context, ...(typeof value.permissionMode === "string" ? { permissionMode: value.permissionMode } : value.permissionMode === undefined ? {} : { permissionMode: "unknown" }) };
+      const diverted = o.resumed === true && event.session_id !== o.sessionId;
+      if (diverted) context.push("conversation-changed");
+      yield { type: "started", model: said(value.model), runtime: said(value.claude_code_version), billing, tools, foreign, context, ...(diverted ? { conversation: event.session_id, diverted } : {}), ...(typeof value.permissionMode === "string" ? { permissionMode: value.permissionMode } : value.permissionMode === undefined ? {} : { permissionMode: "unknown" }) };
     } else if (event.type === "system") {
       if (event.subtype.startsWith("hook_")) yield { type: "context", kind: "hook" };
+      else if (event.subtype === "compact_boundary") yield { type: "context", kind: "compaction" };
       else if (event.subtype === "task_started" && value.ambient !== true) yield { type: "context", kind: "background-task" };
     } else if (event.type === "assistant") {
       const message = isRecord(value.message) ? value.message : {};
@@ -82,7 +99,7 @@ export async function* claudeEvents(lines: AsyncIterable<string>, o: ClaudeStrea
           if (!isRecord(block) || typeof block.type !== "string" || !block.type.endsWith("tool_use")) continue;
           const tool = typeof block.name === "string" && block.name !== "" ? block.name : "unnamed-tool";
           if (block.type === "tool_use" && INERT.includes(tool)) continue;
-          yield { type: "foreign-tool", name: tool };
+          yield { type: "foreign-tool", name: tool, ...(typeof block.id === "string" ? { callId: block.id, input: block.input ?? {} } : {}) };
         }
         continue;
       }
@@ -93,7 +110,15 @@ export async function* claudeEvents(lines: AsyncIterable<string>, o: ClaudeStrea
         if (block.type === "tool_use" && INERT.includes(tool)) continue;
         if (tool === "" || typeof block.id !== "string") { yield invalid("a tool use without a name or an id"); return; }
         if (block.type === "tool_use" && tool.startsWith(PREFIX)) yield { type: "tool-use", callId: block.id, tool: tool.slice(PREFIX.length), input: block.input ?? {} };
-        else yield { type: "foreign-tool", name: tool };
+        else yield { type: "foreign-tool", name: tool, callId: block.id, input: block.input ?? {} };
+      }
+    } else if (event.type === "user") {
+      const message = isRecord(value.message) ? value.message : {};
+      for (const block of list(message.content)) {
+        if (!isRecord(block) || block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+        const said = typeof block.content === "string" ? block.content : list(block.content).map((c) => (isRecord(c) && typeof c.text === "string" ? c.text : "")).join("\n");
+        // Only the end matters, where summaries are: a long output is not carried whole.
+        yield { type: "tool-result", callId: block.tool_use_id, ok: block.is_error !== true, text: said };
       }
     } else if (event.type === "result") {
       if (!initialised) { yield invalid("a result arrived before the init event"); return; }
@@ -109,14 +134,16 @@ export async function* claudeEvents(lines: AsyncIterable<string>, o: ClaudeStrea
       }
       if (event.subtype === "success" && !event.is_error) yield { type: "completed", output: event.structured_output ?? event.result, turns: event.num_turns, ...(event.denied ? { denied: event.denied } : {}) };
       else {
-        const blocked = event.terminal_reason === "blocking_limit" || event.subtype === "error_max_structured_output_retries";
-        yield { type: "failed", blocked, reason: `${event.subtype}: ${(event.errors[0] ?? event.result ?? "no detail").slice(0, 200)}` };
+        const full = CONTEXT_FULL.test(`${event.terminal_reason ?? ""} ${event.errors[0] ?? ""} ${event.is_error ? event.result ?? "" : ""}`);
+        const blocked = full || event.terminal_reason === "blocking_limit" || event.subtype === "error_max_structured_output_retries";
+        const limit = full ? "context" as const : event.subtype === "error_max_turns" ? "turns" as const : event.subtype === "error_max_budget_usd" ? "budget" as const : event.terminal_reason === "blocking_limit" ? "usage" as const : undefined;
+        yield { type: "failed", blocked, reason: `${event.subtype}: ${(event.errors[0] ?? event.result ?? "no detail").slice(0, 200)}`, ...(limit ? { limit } : {}), ...(limit === "turns" ? { turns: event.num_turns } : {}) };
       }
     } else if (event.type === "other" && event.rawType === "rate_limit_event") {
       const info = isRecord(value.rate_limit_info) ? value.rate_limit_info : {};
       // `isUsingOverage` is not in the documented type; if it is ever sent, it means paid usage is being spent.
       if (info.isUsingOverage === true) yield { type: "billing", billing: "usage-credits" };
-      if (info.status === "rejected") yield { type: "failed", blocked: true, reason: "the usage limit has been reached" };
+      if (info.status === "rejected") yield { type: "failed", blocked: true, reason: "the usage limit has been reached", limit: "usage" };
     } else if (event.type === "other" && event.rawType === "control_request") {
       yield invalid("the program asked its host for a decision, which this launch turns off");
       return;

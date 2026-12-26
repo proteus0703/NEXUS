@@ -1,3 +1,4 @@
+import { DEFAULT_CORRECTION_CYCLES, defaultedCorrections, effectivePolicy, type StoredLimits } from "./policy.ts";
 import type { Db } from "./db.ts";
 import { allRows, getRow, withTransaction } from "./db.ts";
 import type { ImplementationAssignment } from "./documents.ts";
@@ -18,7 +19,7 @@ export interface Assignment {
   state: State; suspendedFrom: State | null; pausedBeforeHalt: boolean;
   /** Set while a run was interrupted during a pause or halt and the owner has not yet decided what to do about it. */
   interruptedRunId: string | null; retryState: State | null; blockReason: string | null;
-  correctionCycle: number; maxCorrectionCycles: number; runCount: number;
+  correctionCycle: number; maxCorrectionCycles: number | null; runCount: number;
   agents: AgentBindings; plan: ImplementationAssignment | null; currentCandidateId: string | null;
   createdAt: string; updatedAt: string;
 }
@@ -38,14 +39,29 @@ const toAssignment = (r: AssignmentRow): Assignment => ({
   currentCandidateId: r.current_candidate_id, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 
+/**
+ * What the number stored on an assignment counts for under the project's policy. With no limit it is none. With the default it never
+ * takes the assignment below that: it may have been stored while there was no limit, or raised since by the owner's extension.
+ */
+function correctionLimit(db: Db, projectId: string): (stored: number) => number | null {
+  const row = getRow<{ config_json: string }>(db, "SELECT config_json FROM projects WHERE id=?", projectId);
+  const project = row && { id: projectId, config: JSON.parse(row.config_json) as StoredLimits };
+  if (!project || effectivePolicy(db, project).maxCorrectionCycles === null) return () => null;
+  return defaultedCorrections(db, project) ? (stored) => Math.max(stored, DEFAULT_CORRECTION_CYCLES) : (stored) => stored;
+}
+const withLimit = (a: Assignment, limit: (stored: number) => number | null): Assignment => ({ ...a, maxCorrectionCycles: limit(a.maxCorrectionCycles!) });
+const limitReached = (a: Assignment): boolean => a.maxCorrectionCycles !== null && a.correctionCycle >= a.maxCorrectionCycles;
+
 export function getAssignment(db: Db, projectId: string, id: string): Assignment | null {
   const r = getRow<AssignmentRow>(db, "SELECT * FROM assignments WHERE project_id=? AND id=?", projectId, id);
-  return r ? toAssignment(r) : null;
+  return r ? withLimit(toAssignment(r), correctionLimit(db, projectId)) : null;
 }
 
 /** Read-only: a project's assignments in creation order. */
 export function listAssignments(db: Db, projectId: string): Assignment[] {
-  return allRows<AssignmentRow>(db, "SELECT * FROM assignments WHERE project_id=? ORDER BY created_at, rowid", projectId).map(toAssignment);
+  const rows = allRows<AssignmentRow>(db, "SELECT * FROM assignments WHERE project_id=? ORDER BY created_at, rowid", projectId);
+  const limit = correctionLimit(db, projectId); // once: it is the project's
+  return rows.map((r) => withLimit(toAssignment(r), limit));
 }
 
 export function createAssignment(db: Db, now: () => string, input: {
@@ -75,14 +91,16 @@ export function createAssignment(db: Db, now: () => string, input: {
   });
 }
 
-const BLOCKING_EVENTS: Event[] = ["AGENT_BLOCKED", "OUTPUT_INVALID", "INTERRUPT_DETECTED", "CORRECTION_LIMIT_REACHED", "ASSESSMENT_FAILED", "DECISIONS_ESCALATED"];
+const BLOCKING_EVENTS: Event[] = ["AGENT_BLOCKED", "OUTPUT_INVALID", "INTERRUPT_DETECTED", "CORRECTION_LIMIT_REACHED", "ASSESSMENT_FAILED", "DECISIONS_ESCALATED", "NO_PROGRESS"];
 /** Each starts a correction cycle, so none is allowed once the limit is reached. */
-const CORRECTING_EVENTS: readonly Event[] = ["REVIEW_FAILED", "DELIVERY_REJECTED", "ASSESSMENT_CORRECTION", "ASSESSMENT_SENT_TO_CORRECTION"];
+const CORRECTING_EVENTS: readonly Event[] = ["DELIVERY_REJECTED", "ASSESSMENT_CORRECTION", "ASSESSMENT_SENT_TO_CORRECTION"];
 
 export function applyTransition(db: Db, now: () => string, input: {
   projectId: string; assignmentId: string; event: Event; actor: Actor; reason?: string; blockReason?: string;
   /** Required with SUSPENDED_RUN_INTERRUPTED: the run that was in flight. */
   interruptedRunId?: string;
+  /** Required with LIMIT_RECOVERED: the step the limit ended. */
+  retryState?: State;
 }): Assignment {
   const { projectId, assignmentId, event, actor } = input;
   return withTransaction(db, () => {
@@ -93,7 +111,7 @@ export function applyTransition(db: Db, now: () => string, input: {
     if ((actor.kind !== "owner" && actor.kind !== "engine") || (wantsOwner && actor.kind !== "owner") || (!wantsOwner && actor.kind !== "engine")) {
       throw new NexusError("ACTOR_NOT_PERMITTED", `${String((actor as { kind?: unknown }).kind)} may not cause ${event}`);
     }
-    const res = nextState(cur.state, event, { suspendedFrom: cur.suspendedFrom, pausedBeforeHalt: cur.pausedBeforeHalt, retryState: cur.retryState });
+    const res = nextState(cur.state, event, { suspendedFrom: cur.suspendedFrom, pausedBeforeHalt: cur.pausedBeforeHalt, retryState: input.retryState ?? cur.retryState });
     if (!res.ok) throw new NexusError("ILLEGAL_TRANSITION", res.reason, { from: cur.state, event });
 
     // A run was interrupted during the pause or halt: lifting it would silently repeat that run, so the owner must decide first.
@@ -108,13 +126,15 @@ export function applyTransition(db: Db, now: () => string, input: {
       throw new NexusError("ILLEGAL_TRANSITION", `${cur.state} can only be rejected while an interrupted run awaits a decision`, { from: cur.state, event });
     }
     if (event === "RECOVERY_ACKNOWLEDGED" && !cur.interruptedRunId) throw new NexusError("ILLEGAL_TRANSITION", "there is no interrupted run to acknowledge", { from: cur.state, event });
-    if (CORRECTING_EVENTS.includes(event) && cur.correctionCycle >= cur.maxCorrectionCycles) throw new NexusError("CORRECTION_LIMIT", `correction limit reached; ${event} is not allowed`);
-    if (event === "CORRECTION_LIMIT_REACHED" && cur.correctionCycle < cur.maxCorrectionCycles) throw new NexusError("CORRECTION_LIMIT", "correction budget remains; limit event not allowed");
+    if (CORRECTING_EVENTS.includes(event) && limitReached(cur)) throw new NexusError("CORRECTION_LIMIT", `correction limit reached; ${event} is not allowed`);
+    if (event === "CORRECTION_LIMIT_REACHED" && !limitReached(cur)) throw new NexusError("CORRECTION_LIMIT", "correction budget remains; limit event not allowed");
     if (BLOCKING_EVENTS.includes(event) && !input.blockReason) throw new NexusError("INVALID_INPUT", `${event} requires a blockReason`);
 
     let pausedBeforeHalt = cur.pausedBeforeHalt;
     let interruptedRunId = cur.interruptedRunId;
-    let { suspendedFrom, retryState, blockReason, correctionCycle, maxCorrectionCycles } = cur;
+    let { suspendedFrom, retryState, blockReason, correctionCycle } = cur;
+    // The column as it is: `cur` says null where the project sets no limit now.
+    let maxCorrectionCycles = getRow<{ m: number }>(db, "SELECT max_correction_cycles m FROM assignments WHERE project_id=? AND id=?", projectId, assignmentId)!.m;
     switch (event) {
       case "PAUSE": suspendedFrom = cur.state; break;
       case "HALT": pausedBeforeHalt = cur.state === "PAUSED"; suspendedFrom = pausedBeforeHalt ? cur.suspendedFrom : cur.state; break;
@@ -122,12 +142,14 @@ export function applyTransition(db: Db, now: () => string, input: {
       case "RESUME": suspendedFrom = null; break;
       case "SUSPENDED_RUN_INTERRUPTED": interruptedRunId = input.interruptedRunId ?? null; break;
       case "RECOVERY_ACKNOWLEDGED": interruptedRunId = null; break;
-      case "UNBLOCK_RETRY": case "RECOVER_RETRY": case "AUTO_RESUME": case "AUTO_RETRY": retryState = null; blockReason = null; break;
-      case "EXTEND_CORRECTION_LIMIT": maxCorrectionCycles += 1; correctionCycle += 1; retryState = null; blockReason = null; break;
+      case "LIMIT_RECOVERED": retryState = input.retryState ?? null; blockReason = input.blockReason ?? null; break;
+      case "FINISHED_WORK_ADOPTED": case "UNBLOCK_RETRY": case "RECOVER_RETRY": case "AUTO_RESUME": case "AUTO_RETRY": retryState = null; blockReason = null; break;
+      // One more than the limit in force, or than the cycles already made where a limit came to an assignment that was past it.
+      case "EXTEND_CORRECTION_LIMIT": maxCorrectionCycles = Math.max(cur.maxCorrectionCycles ?? maxCorrectionCycles, correctionCycle) + 1; correctionCycle += 1; retryState = null; blockReason = null; break;
       // What the owner does not allow is done without: the work goes on to its review.
       case "DECISIONS_ESCALATED": retryState = "INDEPENDENT_REVIEW"; blockReason = input.blockReason ?? null; break;
       case "DECISIONS_OWNER_GRANTED": retryState = null; blockReason = null; break;
-      case "REVIEW_FAILED": case "DELIVERY_REJECTED": case "ASSESSMENT_CORRECTION": correctionCycle += 1; break;
+      case "DELIVERY_REJECTED": case "ASSESSMENT_CORRECTION": correctionCycle += 1; break;
       case "ASSESSMENT_SENT_TO_CORRECTION": correctionCycle += 1; retryState = null; blockReason = null; break;
       case "REQUIREMENTS_REVISED":
         retryState = null; blockReason = null; correctionCycle = 0;
@@ -144,11 +166,11 @@ export function applyTransition(db: Db, now: () => string, input: {
   });
 }
 
-const PATCHABLE = { plan: "plan_json", currentCandidateId: "current_candidate_id", runCount: "run_count" } as const;
+const PATCHABLE = { plan: "plan_json", currentCandidateId: "current_candidate_id", runCount: "run_count", maxCorrectionCycles: "max_correction_cycles" } as const;
 
 /** Updates bookkeeping columns only. The workflow state can never be changed here. */
 export function patchAssignment(db: Db, now: () => string, projectId: string, id: string,
-  patch: Partial<{ plan: ImplementationAssignment; currentCandidateId: string; runCount: number }>): Assignment {
+  patch: Partial<{ plan: ImplementationAssignment; currentCandidateId: string; runCount: number; maxCorrectionCycles: number }>): Assignment {
   for (const k of Object.keys(patch)) if (!Object.hasOwn(PATCHABLE, k)) throw new NexusError("INVALID_INPUT", `field ${k} cannot be patched`);
   return withTransaction(db, () => {
     if (!getAssignment(db, projectId, id)) throw new NexusError("ASSIGNMENT_NOT_FOUND", `assignment ${id} not found`);
@@ -156,6 +178,7 @@ export function patchAssignment(db: Db, now: () => string, projectId: string, id
     if (patch.plan !== undefined) sets.push([PATCHABLE.plan, JSON.stringify(patch.plan)]);
     if (patch.currentCandidateId !== undefined) sets.push([PATCHABLE.currentCandidateId, patch.currentCandidateId]);
     if (patch.runCount !== undefined) sets.push([PATCHABLE.runCount, patch.runCount]);
+    if (patch.maxCorrectionCycles !== undefined) sets.push([PATCHABLE.maxCorrectionCycles, patch.maxCorrectionCycles]);
     for (const [col, value] of sets) {
       db.prepare(`UPDATE assignments SET ${col}=?, updated_at=? WHERE project_id=? AND id=?`).run(value, now(), projectId, id);
     }

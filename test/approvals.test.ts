@@ -298,7 +298,7 @@ test("raising the correction limit needs its own confirmation from a signed-in o
   let a = newAssignment(w, 0);
   a = fire(w, a, "START", "ARCHITECTURE_COMPLETED", "REQUIREMENTS_APPROVED", "IMPLEMENTATION_COMPLETED");
   addCandidate(w, a, 1);
-  a = fire(w, a, ["CORRECTION_LIMIT_REACHED", { blockReason: "limit" }]);
+  a = fire(w, a, "REVIEW_FAILED", ["CORRECTION_LIMIT_REACHED", { blockReason: "limit" }]);
   const req = new ApprovalBroker(w.db, { authenticator: signedIn(null), now: w.now }).createRequest({ projectId: w.projectId, assignmentId: a.id, kind: "INTERVENTION", requestedDecision: "extend_correction_limit", summary: "one more", evidence: [] });
   const decision = { requestId: req.id, projectId: w.projectId, assignmentId: a.id, requirementsDigest: a.snapshotDigest, candidateId: null, requestedDecision: "extend_correction_limit", verdict: "approve" };
   for (const stepUp of [null, "approval.confirm"]) {

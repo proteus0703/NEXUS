@@ -114,7 +114,7 @@ function connectionFacts(ui, role) {
 /** A project's settings as the settings dialog expects them. @param {SheetUi} ui @param {string} projectId */
 function settingsDraft(ui, projectId) {
   const p = ui.overview.projects.find((x) => x.id === projectId);
-  return p ? { projectId, name: p.name, agentSlots: p.settings.agentSlots, maxRuns: p.settings.maxRuns, budgetUnits: p.settings.budgetUnits, budgetUsd: String(p.settings.budgetUsd ?? "") } : { projectId };
+  return p ? { projectId, name: p.name, agentSlots: p.settings.agentSlots, maxRuns: p.settings.maxRuns ?? "", budgetUnits: p.settings.budgetUnits, budgetUsd: String(p.settings.budgetUsd ?? "") } : { projectId };
 }
 
 /** @param {SheetUi} ui @returns {Sheet} */
@@ -194,8 +194,8 @@ export function accessSheet(ui) {
 
 // ---- workspaces -------------------------------------------------------------------------------------------------------
 
-/** The workspace part of a new project. @param {SheetUi} ui @returns {Node[]} */
-export function newWorkspaceFields(ui) {
+/** The workspace part of a new project. @param {SheetUi} ui @param {() => void} [typed] called as the destination is typed or pasted @returns {Node[]} */
+export function newWorkspaceFields(ui, typed = undefined) {
   const { draft } = ui;
   const model = ui.execution;
   if (!model) return [quiet("Checking this computer\u2026")];
@@ -209,19 +209,20 @@ export function newWorkspaceFields(ui) {
     field("Start from", picker({
       label: "Start from", value: existing ? "existing" : "new",
       options: [{ value: "new", label: "Create a new project" }, { value: "existing", label: "Open an existing project folder" }],
-      onPick: (v) => { draft.mode = v; draft.browsing = ""; draft.workspace = v === "existing" ? "path" : ""; draft.createFolder = false; draft.testApp = false; ui.redraw(); },
+      onPick: (v) => { draft.mode = v; draft.browsing = ""; draft.workspace = v === "existing" || isProduct() ? "path" : ""; draft.createFolder = v !== "existing" && isProduct(); draft.testApp = false; ui.redraw(); },
     })),
     ...(existing ? [
-      ...folderField(ui, "path", "Existing project folder", "C:\\Projects\\my-app"),
+      ...folderField(ui, "path", "Existing project folder", "C:\\Projects\\my-app", false, typed),
       quiet("A folder on the computer NEXUS runs on. NEXUS works in it where it is: nothing is copied, moved or reorganised, no repository is created, and its version control and history stay yours."),
     ] : [
-      field("Where the new project is kept", picker({
+      // In the application the owner says where on their disks a new project goes; NEXUS's own folders are not offered.
+      ...(isProduct() ? [] : [field("Where the new project is kept", picker({
         label: "Where the new project is kept", value: chosen === "path" ? "path" : chosen,
         options: [...workspaceOptions(model.folders), { value: "path", label: "A new folder at a place you choose" }],
         onPick: (v) => { draft.createFolder = v === "path"; draft.browsing = ""; pick(v); },
-      })),
+      }))]),
       ...(chosen === "path" ? [
-        ...folderField(ui, "path", "Full path of the new folder", "C:\\Projects\\address-book", true),
+        ...folderField(ui, "path", "Full path of the new folder", "C:\\Projects\\address-book", true, typed),
         quiet("NEXUS makes this one new, empty folder on the computer it runs on. The folder that is to hold it must already be there."),
       ] : []),
     ]),
@@ -724,7 +725,7 @@ export function resourceSection(ui) {
       box.addEventListener("input", () => { typed[f.key] = box.value; });
       return cell(l.head, box);
     }),
-    cell("In force", el("span", { class: "limit-force", text: `${showLimit(f.key, inForce[f.key])} ${f.unit}`.trim() }))));
+    cell("In force", el("span", { class: "limit-force", text: showLimit(f.key, inForce[f.key]) === "no limit" ? "no limit" : `${showLimit(f.key, inForce[f.key])} ${f.unit}`.trim() }))));
   const save = (/** @type {typeof levels[number]} */ l) => {
     const out = limitsToSend(/** @type {Record<string, string>} */ (ui.draft[`limits-${l.key}`]), l.report.set, l.report.ranges);
     ui.draft.problem = "problem" in out ? out.problem : "";

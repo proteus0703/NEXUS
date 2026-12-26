@@ -3,7 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Page { send<T>(method: string, params?: Record<string, unknown>): Promise<T> }
-export interface Stage { page: Page; address: string; port: number; key: string; out: string; fail(on: boolean): void; /** Only the setup wizard's pictures, on a new installation of their own. */ wizard?: boolean; /** Paths of this computer and the demonstration paths shown in their place. */ paths: Array<[string, string]> }
+export interface Stage { page: Page; address: string; port: number; key: string; out: string; fail(on: boolean): void; /** Only the setup wizard's pictures, on a new installation of their own. */ wizard?: boolean; /** Paths of this computer and the demonstration paths shown in their place. */ paths: Array<[string, string]>; /** Where the invented projects' folders are made. */ projects: string }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -201,9 +201,8 @@ export async function script(s: Stage): Promise<void> {
   await click("#btn-new-project");
   await fill("dialog input", "Tip calculator");
   await fill("dialog textarea", "A web page that works out a restaurant bill with its tip.\nIt runs from a file, with no server and no packages.");
-  await click("aria=Where the new project is kept");
-  await click("text=A new, empty workspace");
-  await shot("new-project", ["dialog input", "dialog textarea", "aria=Start from", "aria=Where the new project is kept"]);
+  await fill("aria=Full path of the new folder", join(s.projects, "tip-calculator"));
+  await shot("new-project", ["dialog input", "dialog textarea", "aria=Start from", "aria=Full path of the new folder"]);
   await scrollTo("text=Create project");
   await shot("new-project-blueprint", ["aria=Blueprint folder", "text=Browse", "text=Create project"]);
   await click("text=Create project");
@@ -287,8 +286,7 @@ export async function script(s: Stage): Promise<void> {
   await click("#btn-new-project");
   await fill("dialog input", "Unit converter");
   await fill("dialog textarea", "Converts between metres and feet.");
-  await click("aria=Where the new project is kept");
-  await click("text=A new, empty workspace");
+  await fill("aria=Full path of the new folder", join(s.projects, "unit-converter"));
   await click("text=Create project");
   await sleep(1500);
   for (const role of ["architect", "implementer", "reviewer"]) {
@@ -324,6 +322,10 @@ export async function script(s: Stage): Promise<void> {
   await click("#btn-menu-project");
   await click("#btn-project-settings");
   await shot("project-settings", ["text=Rename", "text=Team", "text=Workspace on this computer", "text=Requirements and blueprint documents"]);
+  await click("text=Show storage");
+  await wait("text=Measure again");
+  await ev(`[...document.querySelectorAll("dialog[open] h3")].find((h) => h.textContent === "Storage").scrollIntoView({ block: "start" })`);
+  await shot("project-storage", ["text=Measure again", "text=Purge development files"]);
   await click("#sheet-close");
   await click("#btn-menu-assignment");
   await click("#btn-view-assignment");

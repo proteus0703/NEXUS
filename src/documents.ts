@@ -49,7 +49,10 @@ export interface ImplementationReport {
 export interface Finding {
   id: string; severity: "blocking" | "non_blocking"; requirementIds: string[]; description: string; evidence: Evidence[];
 }
+/** How the Reviewer checked one requirement. Its own account. */
+export interface ReviewCheck { requirementId: string; result: "met" | "unmet" | "unverified"; method: string; evidence: Evidence[] }
 export interface ReviewFindings {
+  checks?: ReviewCheck[]; notPerformed?: string[];
   schema: "nexus.review-findings/1";
   assignmentId: string; sessionId: string; candidateId: string; verdict: "pass" | "fail";
   findings: Finding[];
@@ -58,6 +61,8 @@ export interface ReviewFindings {
 export interface BlockingFinding { id: string; requirementIds: string[]; description: string }
 export interface CorrectionRequest {
   schema: "nexus.correction-request/1";
+  /** The Architect's correction instructions, where it gave any. */
+  instructions?: string;
   assignmentId: string; sessionId: string; candidateId: string; cycle: number; maxCycles: number;
   blockingFindings: BlockingFinding[];
 }
@@ -65,6 +70,8 @@ export interface CorrectionRequest {
 /** Why something is unmet, in the Architect's words. Only `implementation` is a fault of the work and is corrected by itself. */
 export type UnmetCause = "implementation" | "operational" | "unclear";
 export interface RequirementResult { requirementId: string; result: "met" | "unmet" | "unverified"; cause?: UnmetCause; evidence: Evidence[] }
+export const CARRIED_KINDS = ["non_blocking_defect", "optional_improvement", "future_stage", "limitation", "owner_decision"] as const;
+export type CarriedKind = (typeof CARRIED_KINDS)[number];
 export interface VerificationResult {
   schema: "nexus.verification-result/1";
   assignmentId: string; sessionId: string; candidateId: string; overall: "pass" | "fail";
@@ -73,10 +80,30 @@ export interface VerificationResult {
   delivery?: { result: "met" | "unmet" | "unverified"; cause?: UnmetCause; evidence: Evidence[] };
   /** What kept the Architect from looking or from running something (access, a tool). Not a defect of the work, and not the owner's decision. */
   accessProblem?: string;
+  /** What the Implementer is to do about what was found. */
+  instructions?: string;
   /** Why correcting the work is not enough and the owner has to decide (scope, permission, cost, something destructive, doubt). */
   ownerDecision?: string;
+  /** After an earlier rejection: what has advanced since, so that the work goes round again although the same requirements are unmet. */
+  progress?: string;
+  /** Where the Reviewer failed the candidate and the Architect passes it: why. */
+  reviewDisagreement?: string;
+  /** What the Architect accepts the work with: it goes to the owner beside the candidate and is not a ground for correction. */
+  carried?: Array<{ kind: CarriedKind; note: string }>;
 }
 
+/** The Architect on a step a limit left unfinished: go on, or ask the owner. It grants nothing. */
+export interface ContinuationResult {
+  schema: "nexus.continuation-result/1";
+  assignmentId: string; sessionId: string;
+  next: "continue" | "owner"; reason: string; guidance?: string;
+}
+export interface ContinuationRequest {
+  schema: "nexus.continuation-request/1";
+  assignmentId: string; sessionId: string;
+  requirements: RequirementText[]; tasks: ImplementationAssignment["tasks"];
+  interrupted: { step: "IMPLEMENTATION" | "CORRECTION"; reason: string; runsWithoutProgress: number; continuations: number; filesChangedByLastRun: string[] };
+}
 export interface DecisionResult {
   schema: "nexus.decision-result/1";
   assignmentId: string; sessionId: string; candidateId: string;
@@ -97,6 +124,17 @@ export interface ReviewRequest {
   schema: "nexus.review-request/1";
   assignmentId: string; sessionId: string; candidateId: string;
   report: ImplementationReport; requirements: RequirementText[];
+  /** What the Architect asks of this review. */
+  instructions?: string;
+}
+/** The Architect's instructions to the independent Reviewer of one candidate. */
+export interface ReviewBrief { schema: "nexus.review-brief/1"; assignmentId: string; sessionId: string; candidateId: string; instructions: string }
+export interface BriefingRequest {
+  schema: "nexus.briefing-request/1";
+  assignmentId: string; sessionId: string; candidateId: string;
+  report: ImplementationReport; requirements: RequirementText[];
+  /** The plan, and what the Architect has on record of the work so far. */
+  record: Record<string, unknown>;
 }
 export interface ArchitectureRequest {
   schema: "nexus.architecture-request/1";
@@ -118,6 +156,7 @@ export interface DecisionRequest {
   requirements: RequirementText[]; tasks: PlanTask[];
   report: ImplementationReport;
   delegated: { forms: string[]; commands: string[] };
+  earlier?: Array<{ command: string; disposition: string }>;
   requests: Array<{ id: string; command: string; decidable: boolean; script?: string; note?: string }>;
 }
 
@@ -127,7 +166,9 @@ export interface DocumentTypes {
   reviewFindings: ReviewFindings;
   correctionRequest: CorrectionRequest;
   decisionResult: DecisionResult;
+  continuationResult: ContinuationResult;
   verificationResult: VerificationResult;
   ownerApprovalRequest: OwnerApprovalRequest;
   reviewRequest: ReviewRequest;
+  reviewBrief: ReviewBrief;
 }

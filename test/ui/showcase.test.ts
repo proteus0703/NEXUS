@@ -116,5 +116,5 @@ test("demonstration work never appears to think longer than its project allows a
   const env = await showcase();
   const planned = readJson<Array<{ projectId: string; thinkMs: number }>>(env.db, "ws_demo_activity")!;
   assert.equal(planned.length, 2);
-  for (const a of planned) assert.ok(a.thinkMs * 2 <= env.engine.registry.requireProject(a.projectId).config.runTimeoutMs, `${a.projectId} would time out`);
+  for (const a of planned) assert.ok(a.thinkMs * 2 <= env.engine.registry.requireProject(a.projectId).config.runTimeoutMs!, `${a.projectId} would time out`);
 });

@@ -13,7 +13,7 @@ import { clock, details, digest, el, empty, markdownNodes, marked, notices, stam
 /** @typedef {import("../../src/ui/model.js").Overview} Overview */
 /** @typedef {import("./conversation.js").Item} Item */
 /** @typedef {import("./conversation.js").Status} Status */
-/** @typedef {{ openDetails: Set<string>, exclusive: boolean, decide: (action: "approve" | "reject" | "confirm") => void, finished?: (action: "take" | "run-again", runId: string) => void, unattended?: (on: boolean) => void, correct?: () => void, delegate?: (on: boolean, classes: string[], disclosure: string) => void, allowEscalated?: (commands: string[]) => void, open: (projectId: string, assignmentId: string) => void, resolve?: (open: "role" | "consent" | "connection" | "project" | "limits", role: "architect" | "implementer" | "reviewer") => void, local?: boolean, live?: boolean, operational?: boolean, onHost?: boolean, openDelivery?: (what: "folder" | "application") => void }} Ui */
+/** @typedef {{ openDetails: Set<string>, exclusive: boolean, decide: (action: "approve" | "reject" | "confirm") => void, recover?: () => void, removeFiles?: () => void, finished?: (action: "take" | "run-again", runId: string) => void, unattended?: (on: boolean) => void, correct?: () => void, delegate?: (on: boolean, classes: string[], disclosure: string) => void, allowEscalated?: (commands: string[]) => void, open: (projectId: string, assignmentId: string) => void, resolve?: (open: "role" | "consent" | "connection" | "project" | "limits", role: "architect" | "implementer" | "reviewer") => void, local?: boolean, live?: boolean, operational?: boolean, onHost?: boolean, openDelivery?: (what: "folder" | "application") => void }} Ui */
 /**
  * How a conversation is being read: what is searched for, which long messages are open, and what its buttons do.
  * @typedef {{ query: string, expanded: Set<string>, toggle: (key: string) => void, copy: (text: string, what: string) => void, review: () => void }} ThreadView
@@ -89,6 +89,8 @@ export function controlData(m, overview) {
     controls: c.controls,
     finishedWork: c.finishedWork,
     correctable: c.correctable,
+    recoverable: c.recoverable,
+    leftovers: c.leftovers,
     unattended: c.unattended,
     delegation: c.delegation,
     stops: c.stops,
@@ -204,6 +206,15 @@ function decisionNodes(d, ui) {
     why.push(el("div", { class: "actions" }, el("button", { type: "button", class: "primary", disabled: !d.gate.ok || ui.exclusive, onclick: () => ui.correct?.(), text: "Send these findings to the Implementer" })),
       el("p", { class: "note-line", text: "The Implementer corrects them, then they are reviewed and assessed again. It uses one correction cycle. Retry, by contrast, only repeats the assessment." }));
   }
+  if (d.recoverable) {
+    why.push(el("div", { class: "actions" }, el("button", { type: "button", class: "primary", disabled: !d.gate.ok || ui.exclusive, onclick: () => ui.recover?.(), text: "Reopen this assignment" })),
+      el("p", { class: "note-line", text: "An execution limit ended it. Reopening runs nothing and keeps the record. A finished report is then offered for use; otherwise the step can be run again." }));
+  }
+  if (d.leftovers?.length) {
+    why.push(el("ul", { class: "note-line" }, ...d.leftovers.map((f) => el("li", { text: f.path }))),
+      el("div", { class: "actions" }, el("button", { type: "button", class: "danger", disabled: !d.gate.ok || ui.exclusive, onclick: () => ui.removeFiles?.(), text: "Delete these files" })),
+      el("p", { class: "note-line", text: "These files appeared outside the approved plan during a run; NEXUS cannot tell who made them. Twenty at most are deleted at a time. Deleting them runs nothing and cannot be undone. A finished report is then offered for use." }));
+  }
   if (d.unattended) why.push(unattendedNodes(d.unattended, d, ui));
   if (d.delegation) why.push(delegationNodes(d.delegation, d, ui));
   if (!a) return [status, ...why, ...d.controls.notes.map((n) => el("p", { class: "note-line", text: n }))];
@@ -246,7 +257,7 @@ function bodyNodes(d, ui) {
     details(ui.openDetails, "normal-evidence", "Technical evidence",
       el("p", null, `Requirements version ${ev.snapshot.version} `, digest(ev.snapshot.digest)),
       ...ev.candidates.map((c) => el("p", null, `Candidate ${c.ordinal} `, digest(c.digest))),
-      el("p", { text: `Agent runs ${a.runCount} of ${a.maxAgentRuns}. Corrections ${a.correctionCycle} of ${a.maxCorrectionCycles}.` }),
+      el("p", { text: `Agent runs ${a.runCount}${a.maxAgentRuns === null ? "" : ` of ${a.maxAgentRuns}`}. Corrections ${a.correctionCycle}${a.maxCorrectionCycles === null ? "" : ` of ${a.maxCorrectionCycles}`}.` }),
       ...ev.decisions.map((x) => el("p", { class: "mono", text: `${stamp(x.at)} ${x.verdict ?? ""} ${x.outcome}, assurance ${x.assurance}` })),
       ev.request ? el("div", null, el("p", { class: "mono", text: `Open request ${ev.request.id}: ${ev.request.summary}` }),
         ...ev.request.evidence.map((e) => el("p", { class: "mono", text: `${e.kind}: ${e.ref}` }))) : null),

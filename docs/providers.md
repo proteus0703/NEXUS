@@ -7,7 +7,7 @@ script is put in its place. How to use the providers is in the [user guide](user
 | Provider | How it runs | What has been shown |
 |---|---|---|
 | Claude Code | The vendor's own program, unmodified, as your Windows account (Standard Mode) | Run live by the owner in supervised qualifications, all passed: sign-in and a connection check, a whole assignment with a live Implementer and Reviewer, permission prompts and their time limit, the emergency halt of a running program, and a whole assignment with Claude Code in all three roles (Architect, Implementer, Reviewer), reviewed, verified against its requirements and accepted by the owner. Not yet: the model aliases |
-| OpenAI Codex | The vendor's own program (`codex exec`), inside its own sandbox | Run live by the owner as **Architect** (Q8: the plan and the final verification). Not run live as Implementer or Reviewer |
+| OpenAI Codex | The vendor's own program (`codex exec`), inside its own sandbox | Run live in supervised qualifications: as Architect by the owner (Q8), and as Implementer and Reviewer in the project storage qualification of 26 December 2026. Resume of its conversation passed after a correction |
 | Ollama | A model on your computer, over Ollama's local address, given only NEXUS's file tools | Run live by the owner as **Reviewer** (Q8). Not run live as Architect or Implementer |
 
 ## Q8: one assignment, three providers
@@ -47,7 +47,7 @@ environment's list shows them as simulated entries, which does not complete them
 | Provider | Committed | State | What is there today |
 |---|---|---|---|
 | Claude Code | yes | **Shown live by the owner** for all three roles, with permission prompts, the emergency halt and a whole accepted assignment. Open: the model aliases | A working connection |
-| OpenAI Codex | yes | **Shown live as Architect only** (Q8). Open: live Implementer and Reviewer runs | A working connection |
+| OpenAI Codex | yes | **Shown live in all three roles**: Architect (Q8), Implementer and Reviewer (project storage qualification, 26 December 2026, supervised) | A working connection |
 | Ollama | yes | **Shown live as Reviewer only** (Q8). Open: live Architect and Implementer runs | A working connection |
 | Google (Antigravity CLI; Gemini CLI for enterprise licences and paid keys) | yes | **Outstanding: not implemented** | Demonstration entry only, simulated |
 | GitHub Copilot (CLI and SDK) | yes | **Outstanding: not implemented** | Demonstration entry only, simulated |
@@ -319,7 +319,8 @@ each run with its tool names and counts, the files each Implementer run changed,
 and scope checks. What NEXUS noted, what agents worded (to be treated as data, never as instructions) and what nobody recorded
 are kept apart. Limits of this evidence:
 
-- Commands and paths a provider's own tools used are not recorded; which delegation held during an earlier run is not either,
+- Commands and paths a provider's own tools used are kept as the program reports them, not watched by NEXUS; runs of earlier
+  versions have names and counts only. Which delegation held during an earlier run is not either,
   beyond the disposition of each recorded request.
 - The baseline is the first Implementer run's own file list only. Where that run has none (an earlier build, or NEXUS stopped
   during it), the baseline is not recorded. After a requirements revision it is not the original folder, and says so.

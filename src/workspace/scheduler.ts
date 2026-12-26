@@ -98,8 +98,13 @@ export class Scheduler {
           (r.deferred.retryable ? this.#queue : this.#refused).set(key, { projectId, assignmentId, reason: r.deferred.reason, single, at: this.#position(projectId, assignmentId), intent: intent ?? intentNow(this.#engine, projectId, assignmentId, single) });
           return { ...out, waiting: r.deferred.reason };
         }
-        if (!r.ran || r.discarded || single || this.#closed || i >= MAX_STEPS - 1) return out;
+        if (!r.ran || r.discarded || single || this.#closed) return out;
         if (intent && !standing(this.#engine, projectId, assignmentId, intent)) return out;
+        // A batch ends here so that others get a turn. The work is not done: it goes back in line.
+        if (i >= MAX_STEPS - 1) {
+          if (intent) this.#queue.set(key, { projectId, assignmentId, reason: "waiting for its next turn", single, at: this.#position(projectId, assignmentId), intent });
+          return out;
+        }
       }
     } finally {
       this.inFlight.delete(key);

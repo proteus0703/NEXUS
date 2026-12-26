@@ -557,6 +557,18 @@ const ui = {
     const c = modelFor(app.model, app.selection)?.panels.control.assignment;
     if (c) void act("/api/assignment-correct", { projectId: c.projectId, assignmentId: c.id }, "The findings were sent to the Implementer.").then(() => refresh());
   },
+  /** Deletes the files a run left outside the plan, as listed. */
+  removeFiles: () => {
+    const c = modelFor(app.model, app.selection)?.panels.control.assignment;
+    // At most as many as the confirmation can show whole.
+    const files = (modelFor(app.model, app.selection)?.panels.control.leftovers ?? []).slice(0, 20);
+    if (c && files.length > 0) void act("/api/remove-generated-files", { projectId: c.projectId, assignmentId: c.id, files }, "Files deleted.").then(() => refresh());
+  },
+  /** Reopens an assignment that an execution limit ended. */
+  recover: () => {
+    const c = modelFor(app.model, app.selection)?.panels.control.assignment;
+    if (c) void act("/api/assignment-recover", { projectId: c.projectId, assignmentId: c.id }, "Reopened.").then(() => refresh());
+  },
   /** @param {string} projectId @param {string} assignmentId */
   open: (projectId, assignmentId) => choose(projectId, assignmentId),
   /** What a refused step names, from the message that says why. @param {"role" | "consent" | "connection" | "project" | "limits"} open @param {Role} role */
@@ -774,6 +786,7 @@ function renderAssignmentBar(o) {
   button("btn-review").hidden = primary !== "review";
   offer("btn-first", primary === "new");
   offer("btn-pause", !!c?.pause);
+  offer("btn-abandon", !!c?.abandon);
   // Operational use with providers: team presets belong to the demonstration's catalogue, and are not offered beside the real connections.
   button("nav-presets").hidden = managesProviders();
   button("nav-providers").title = managesProviders() ? "Providers: what is on this computer, your connections, models, consent, and which connection each role uses" : "Providers";
@@ -837,7 +850,7 @@ function resolveHeld(open, role) {
   else showLimits();
 }
 
-const showLimits = () => showSheet("limits", { ...app.overview?.limits, projectId: app.selection?.projectId ?? "" });
+const showLimits = () => showSheet("limits", { ...app.overview?.limits, maxRunsTotal: app.overview?.limits.maxRunsTotal ?? "", projectId: app.selection?.projectId ?? "" });
 
 /** @param {Role} role */
 function toggleConfig(role) {
@@ -1071,7 +1084,7 @@ function openNewProject() {
 /** A project's settings, starting from its current values. */
 function openProjectSettings() {
   const p = project();
-  if (p) showSheet("project", { projectId: p.id, name: p.name, agentSlots: p.settings.agentSlots, maxRuns: p.settings.maxRuns, budgetUnits: p.settings.budgetUnits, budgetUsd: String(p.settings.budgetUsd ?? "") });
+  if (p) showSheet("project", { projectId: p.id, name: p.name, agentSlots: p.settings.agentSlots, maxRuns: p.settings.maxRuns ?? "", budgetUnits: p.settings.budgetUnits, budgetUsd: String(p.settings.budgetUsd ?? "") });
 }
 
 // ---- layout and mode ----------------------------------------------------------------------------------------------------
@@ -1288,6 +1301,7 @@ function wireControls() {
   button("btn-run").addEventListener("click", onAssignment("/api/run", undefined, { detach: true }));
   button("btn-step").addEventListener("click", onAssignment("/api/step", undefined, { detach: true }));
   button("btn-pause").addEventListener("click", onAssignment("/api/pause", "Assignment paused."));
+  button("btn-abandon").addEventListener("click", onAssignment("/api/decision", "Assignment ended unfinished. Its files and records are kept.", { verdict: "reject" }));
   button("btn-resume").addEventListener("click", onAssignment("/api/resume", "Assignment resumed."));
   button("btn-recover").addEventListener("click", () => { void act("/api/recover", {}, "Recovery done."); });
   button("btn-halt").addEventListener("click", () => { void (operational ? stopAll() : act("/api/halt", { reason: "emergency halt from the workspace" }, "All projects are halted.")); });

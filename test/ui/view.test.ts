@@ -8,7 +8,7 @@ import { onlyNamed,
 import type { ApprovalView, Controls, RunView } from "../../src/ui/model.ts";
 
 const controls = (over: Partial<Controls> = {}): Controls => ({
-  start: false, step: false, run: false, pause: false, resume: false, halt: true, clearHalt: false, recover: false, approve: true, reject: true, confirm: false, notes: [], ...over,
+  start: false, step: false, run: false, pause: false, resume: false, halt: true, clearHalt: false, recover: false, approve: true, reject: true, confirm: false, abandon: false, notes: [], ...over,
 });
 const approval = (over: Partial<ApprovalView> = {}): ApprovalView => ({
   requestId: "REQ-1", kind: "REQUIREMENTS", requestedDecision: "approve_requirements", highImpact: false, status: "pending", summary: "s", evidence: [], createdAt: "t", candidateDigest: null,
@@ -48,8 +48,8 @@ test("state classes separate done, bad, suspended, waiting, idle and active", ()
 test("the stage strip marks done, current and to-do, and follows suspended and blocked assignments to where they will return", () => {
   const base = { suspendedFrom: null, retryState: null };
   const at = (state: string, extra: Partial<{ suspendedFrom: string | null; retryState: string | null }> = {}) => stageStrip({ ...base, ...extra, state }).map((s) => s.status[0]).join("");
-  assert.equal(at("ASSIGNED"), "cttttttt");
-  assert.equal(at("IMPLEMENTATION"), "dddctttt");
+  assert.equal(at("ASSIGNED"), "ctttttttt");
+  assert.equal(at("IMPLEMENTATION"), "dddcttttt");
   assert.equal(stageStrip({ ...base, state: "ACCEPTED" }).at(-1)!.status, "current");
   assert.equal(stageStrip({ ...base, state: "ACCEPTED" }).slice(0, -1).every((s) => s.status === "done"), true);
   assert.equal(stageStrip({ ...base, state: "CORRECTION" }).find((s) => s.status === "current")!.name, "INDEPENDENT_REVIEW");

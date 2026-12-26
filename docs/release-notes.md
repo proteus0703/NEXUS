@@ -1,5 +1,62 @@
 # Release notes
 
+## NEXUS by Proteus v0.9.0
+
+The first downloadable release: the source, as a Windows archive with its SHA-256. There is no installer; you set NEXUS up
+from its folder ([install.md](install.md)). It is an early release, not production-ready software.
+
+### Since the published v0.7.0
+
+- **The Architect directs the work.** It instructs the Implementer, tells the Reviewer what to verify, judges every
+  requirement itself and decides what happens next. A failed review goes to the Architect, not straight back.
+- **One conversation for each role.** Claude Code and Codex roles are resumed for follow-ups and corrections.
+- **Unattended operation.** Each provider's own limits apply by default. Correction rounds stop at five unless you choose
+  otherwise. A fault in the form of an answer is handed back to its author. Where work stops getting anywhere, you are asked.
+- **Project storage.** NEXUS's working files live in `.nexus` inside your project. Accepted work is copied into a
+  delivery folder. Storage figures and a password-confirmed purge of development files.
+- **Ending an assignment** you will not finish, with your password.
+- Codex has now been run live as Implementer and Reviewer as well as Architect.
+
+### Supported
+
+| | |
+|---|---|
+| Platform | Windows 11, x64. Other systems are untested |
+| Runtime | Node.js 24.24.0 (NEXUS's own copy), npm from a Node.js 24, the C# compiler that comes with Windows. git is optional |
+| Providers | Claude Code and OpenAI Codex on a subscription sign-in; Ollama |
+| Tried with | Claude Code 2.1.358 and codex-cli 0.179.0. A later version of either may behave differently |
+
+### Qualification
+
+Implemented and covered by automated tests; reviewed by an AI model that did not write the code; and, for part of it,
+seen with real models in supervised runs on one computer. These are different things, and the
+[README](../README.md#what-has-been-shown-and-how) says which applies to what. The project storage runs of 26 December 2026
+were made on a clean copy through the real page in a browser without a window, with a script and an AI operator acting for
+the owner. Four faults they found were then corrected and checked by automated tests only.
+
+Not shown live: automatic correction rounds and the convergence rules, ending an unfinished assignment, delivery and purge
+on a second drive or an external drive, package caches inside the project, remote access from a real device.
+
+### Upgrading from an earlier copy
+
+There is no migration between database versions, and running a new version on old records is not promised
+([install.md](install.md#a-different-version-of-nexus-and-going-back)). Copy `var/operational` somewhere safe first.
+
+### Known limitations
+
+- A provider's program is not confined by NEXUS. It runs as your Windows account and can use the network.
+- A project's purge leaves the providers' own transcripts in your Windows profile.
+- The delivery folder is copied and compared, not installed or run.
+- Codex takes no turn limit and asks nobody for permission, so nothing is delegated for it.
+- Ollama as Architect or Implementer has not been run live. Local models cannot run commands in a folder of your own.
+- No installer, updater or database migration.
+- Intermittent failures in the automated tests: a countdown test can be one millisecond out; a test of a mixed branch
+  switch once failed with a missing file and passed three times alone, cause not established; a test that floods a
+  program's output can exceed its 20-second limit on a busy machine; deep-folder tests have failed
+  with `EPERM` while building their folders.
+
+The full list: [security.md](security.md).
+
 ## NEXUS by Proteus v0.7.0 — Open-source Engineering Preview
 
 The source is available as an Engineering Preview. It is not production-ready software, and there is no packaged or tagged
@@ -12,7 +69,7 @@ The version number is unchanged. What was added since the first publication:
 - **Architect supervision and bounded delegation.** For one assignment you can delegate a named part of Claude Code's
   permission prompts, with your password: NEXUS decides reading in the project folder and git inspection; the Architect
   decides npm scripts and node files between runs; NEXUS checks every decision against what you delegate at that moment.
-  At most two such decisions are made in a correction cycle, and what needs more is put to you. Without a delegation you
+  What needs more than was delegated is put to you. Without a delegation you
   can have requests refused instead of asked, so that an assignment does not wait for you. A change of a role's provider
   or settings ends what was delegated for it, for good. Codex asks nobody, so nothing is delegated for it.
 - **Independent verification.** The plan registers up to ten commands that verify the work. Under a delegation that
@@ -56,7 +113,7 @@ What this update does not show or do:
 
 Checked for this update: the whole test suite, run twice with standard rights at the development commit it was built from
 (2,811 tests; one run had a single failure, an intermittent one of known cause, see
-[known limitations](../README.md#known-limitations); the other had none), both type checks, and the links of these
+[known limitations](#known-limitations); the other had none), both type checks, and the links of these
 documents. The published copy of this update was not installed and tested in a clean folder, and no browser with a window
 was used.
 
@@ -72,7 +129,7 @@ After updating Chrome, the owner's short smoke check in 159.0.8154.113 (Official
 browser tests use Chrome for Testing, a separate program.
 
 A publication copy was verified in a clean folder on an existing Windows 11 installation, not on a fresh Windows. One
-run there had two failed tests and one cancelled; see [known limitations](../README.md#known-limitations).
+run there had two failed tests and one cancelled; see [known limitations](#known-limitations).
 
 ### In it
 

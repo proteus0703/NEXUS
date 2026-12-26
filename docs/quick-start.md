@@ -10,7 +10,7 @@ This is the application: you sign in with your own password, your records are ke
 a project works through a real provider (Claude Code, OpenAI Codex, Ollama) on a connection that you make and consent to.
 Nothing is simulated. A role with no provider connection shows **Not configured** and runs nothing; NEXUS never puts a
 script in its place. **Providers** is where connections, models, consent and roles are set up, and **Provider runs** is the
-record. Codex has been run live as Architect only, and Ollama as Reviewer only ([providers.md](providers.md)). The
+record. Claude Code and Codex have been run live in all three roles, and Ollama as Reviewer only ([providers.md](providers.md)). The
 [user guide](user-guide/README.md) shows the whole workflow, with screenshots.
 
 `npm run start:providers`, which earlier versions asked for, starts the same thing.
@@ -82,14 +82,14 @@ reason the folder has to be writable by you only.
 
 ## Time limit for one step
 
-A step (one turn of one role) that runs longer than its limit is stopped. The limit is 10 minutes unless you set another, in
+A step (one turn of one role) that runs longer than its limit is stopped. With none set, it is the longest step, below; set one in
 the project's settings under **Time limit for one step**: for every role of the project, or for one role. The longest step
 any project may be given is under **Limits**: 4 hours until you change it, and never more than 24. A change applies to runs
 that start afterwards. It is separate from the time a single command of a run may take.
 
 A run stopped by this limit leaves the assignment **blocked, waiting for you**. It says which limit it was and where it was
 set. The stopped run used one of the step's attempts and may have been charged; retrying may be charged again. If the work
-needs longer, raise the limit first, then approve the retry. A step that uses its last attempt this way fails the assignment.
+needs longer, raise the limit first, then approve the retry. A step that has used its last attempt still waits for you: each approval gives one more run.
 While the stopped run has not actually ended, the retry waits for it.
 
 ## When a run was cut off
